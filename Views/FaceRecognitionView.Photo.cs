@@ -59,7 +59,7 @@ internal sealed partial class FaceRecognitionView {
     }
 
     // при смене вывода ждем возврата прежней работы и запускаем только текущий снимок
-    private void RefreshPhotoRecognition(MediaDocument document) {
+    private void RefreshPhotoRecognition(MediaDocument document, FaceRecognitionMode mode) {
         if (photoPixels is not { } pixels) {
             SetStatus(photoDecodeError ?? "Готовим фото…");
             return;
@@ -70,7 +70,7 @@ internal sealed partial class FaceRecognitionView {
         if (previewHasNoResult) {
             preview.ShowBitmap(orientedPhoto);
             previewHasNoResult = false;
-            SetStatus(recognitionMode == FaceRecognitionMode.DetectOnly ? "Ищем лица…" : "Распознаем фото…");
+            SetStatus(mode == FaceRecognitionMode.DetectOnly ? "Ищем лица…" : "Распознаем фото…");
         }
         if (!photoRecognition.IsCompleted) {
             return;
@@ -78,7 +78,7 @@ internal sealed partial class FaceRecognitionView {
         photoRecognitionRequested = true;
         var stop = new CancellationTokenSource();
         stopPhotoRecognition = stop;
-        photoRecognition = RecognizePhotoAsync(document, pixels, recognitionMode, stop);
+        photoRecognition = RecognizePhotoAsync(document, pixels, mode, stop);
     }
 
     // расчеты не меняют исходную подложку и могут опубликовать слой только в своем режиме
@@ -86,13 +86,11 @@ internal sealed partial class FaceRecognitionView {
         CancellationTokenSource stop) {
         try {
             FaceRecognitionFrame frame = await Task.Run(() => {
-                var (paths, catalogue) = FaceRecognitionService.LoadSource(mode);
-                stop.Token.ThrowIfCancellationRequested();
-                using FaceRecognitionService service = new(paths.CreatePipeline(mode), catalogue);
+                using FaceRecognitionService service = FaceRecognitionSource.Read(mode).CreateEngine(stop.Token);
                 return service.Recognize(pixels, stop.Token);
             }, stop.Token);
             if (CanDisplayPhoto(document, mode, stop.Token)) {
-                FaceVideoResult result = new(frame.Faces, frame.EmptyCatalogue, null, null, frame.ShowLabels);
+                FaceVideoResult result = new(frame.Faces, frame.EmptyCatalogue, null, null, frame.ShowLabels, frame.ProfileError);
                 preview.ShowBitmap(orientedPhoto, result);
                 ShowResultStatus(result);
             }
@@ -117,7 +115,7 @@ internal sealed partial class FaceRecognitionView {
 
     // переход на вход или смена метода отзывают право показать рамки
     private bool CanDisplayPhoto(MediaDocument document, FaceRecognitionMode mode, CancellationToken token) =>
-        ShowsResult && methodEnabled && recognitionMode == mode && IsCurrentPhoto(document, token);
+        ShowsResult && InferenceMode == mode && IsCurrentPhoto(document, token);
 
     // освобождаем заимствованный bitmap только после отключения обеих панелей
     private void ClearPhotoInput() {

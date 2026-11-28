@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -27,6 +28,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     };
     private readonly FaceRecognitionPreview preview = new() { ClipToBounds = true };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock highlightStatus = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly Border inputPane;
     private readonly Border resultPane;
 
@@ -66,8 +68,9 @@ internal sealed partial class FaceRecognitionView : UserControl {
             Children = { header } };
         Grid.SetRow(previews, 1);
         layout.Children.Add(previews);
-        Grid.SetRow(status, 2);
-        layout.Children.Add(status);
+        StackPanel feedback = new() { Spacing = 3, Children = { status, highlightStatus } };
+        Grid.SetRow(feedback, 2);
+        layout.Children.Add(feedback);
         Grid workspace = new() { ColumnDefinitions = new ColumnDefinitions("305,*"), ColumnSpacing = 12,
             Margin = new Thickness(12), Children = { CreateMethodsCard() } };
         Grid.SetColumn(layout, 1);
@@ -117,7 +120,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             model.PropertyChanged += OnMediaChanged;
         }
         UpdateInput();
-        UpdateAppearanceControls();
+        RefreshHighlightProfiles();
         QueueRefresh();
     }
 
@@ -134,7 +137,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         unprocessed.Source = null;
         ClearResult();
         ClearPhotoInput();
-        ClearColorProfiles();
+        ClearHighlightProfiles();
         observedDocument = null;
         observedWork = null;
         SyncVideoMode();
@@ -193,7 +196,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             _ => null
         };
         input.SetValue(VideoPreviewImage.RevisionProperty, model?.VideoPreviewRevision ?? 0);
-        unprocessed.Source = ShowsResult && !methodEnabled ? input.Source : null;
+        unprocessed.Source = ShowsResult && InferenceMode is null ? input.Source : null;
         unprocessed.SetValue(VideoPreviewImage.RevisionProperty, model?.VideoPreviewRevision ?? 0);
         inputEmpty.IsVisible = input.Source is null;
         inputEmpty.Text = model?.CurrentDocument?.Kind == MediaKind.Video
@@ -204,9 +207,10 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private void UpdateVisiblePane() {
         inputPane.IsVisible = !ShowsResult;
         resultPane.IsVisible = ShowsResult;
-        preview.IsVisible = methodEnabled;
-        unprocessed.IsVisible = !methodEnabled;
+        preview.IsVisible = InferenceMode is not null;
+        unprocessed.IsVisible = !preview.IsVisible;
         status.IsVisible = ShowsResult && !string.IsNullOrEmpty(status.Text);
+        highlightStatus.IsVisible = ShowsResult && !string.IsNullOrEmpty(highlightStatus.Text);
     }
 
     // объединяем события пикселей, штампа и шкалы в один проход после общего тика
@@ -233,12 +237,13 @@ internal sealed partial class FaceRecognitionView : UserControl {
         }
         SyncVideoMode();
         UpdateVideoOwner();
-        if (!methodEnabled) {
+        if (InferenceMode is not { } mode) {
             SetStatus(input.Source is null ? inputEmpty.Text ?? "" : "");
+            UpdateHighlightStatus(null);
             return;
         }
         if (media.CurrentDocument is { Kind: MediaKind.Image } photo) {
-            RefreshPhotoRecognition(photo);
+            RefreshPhotoRecognition(photo, mode);
             return;
         }
         if (PresentPrepared()) {
@@ -292,7 +297,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // общий подготовитель выдает immutable bitmap и метаданные одного физического кадра
     private bool PresentPrepared() {
-        if (!active || !ShowsResult || !methodEnabled) {
+        if (!active || !ShowsResult || InferenceMode is null) {
             return false;
         }
         if (model?.PreparedFaceVideo is not { } prepared) {
@@ -345,7 +350,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // живой результат отстает только в пределах текущей команды и текущего каталога
     private bool IsCurrent(FaceVideoPreview frame, FaceVideoWork worker, CancellationToken token) =>
-        active && ShowsResult && methodEnabled && !token.IsCancellationRequested &&
+        active && ShowsResult && InferenceMode is not null && !token.IsCancellationRequested &&
         ReferenceEquals(worker, model?.CurrentFaceVideoWork) && model?.PreparedFaceVideo is null &&
         model?.ReadFaceVideoPreview() is { } current && frame.SameRun(current) &&
         (current.IsPlaying || frame.SameFrame(current));
@@ -366,6 +371,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         previewHasNoResult = true;
         presentingPrepared = false;
         SetStatus("");
+        UpdateHighlightStatus(null);
     }
 
     // отвязываем общий bitmap до освобождения или замены его владельцем
@@ -379,7 +385,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // параметры действуют только для активного результата, вход и база не занимают моделей
     private void SyncVideoMode() =>
-        model?.SetFaceVideoMode(active && ShowsResult && methodEnabled ? recognitionMode : null);
+        model?.SetFaceVideoMode(active && ShowsResult ? InferenceMode : null);
 
     // при отзыве владельца сразу снимаем метаданные и заимствованный кадр
     private void UpdateVideoOwner() {
@@ -410,9 +416,35 @@ internal sealed partial class FaceRecognitionView : UserControl {
         }
     }
 
-    // оставляем явными ошибки, отсутствие лица и пустую базу
-    private void ShowResultStatus(FaceVideoResult result) =>
-        SetStatus(result.Error ?? (result.Faces.Count == 0 ? "Лицо не найдено" : result.EmptyCatalogue ? "База пуста" : ""));
+    // сообщение общего метода не скрывает то, что у подсветки могло не получиться
+    private void ShowResultStatus(FaceVideoResult result) {
+        bool withProfiles = methodEnabled && recognitionMode == FaceRecognitionMode.WithProfiles;
+        string message = result switch {
+            { Error: { } error } => error,
+            { ProfileError: { } error } when withProfiles => $"Не удалось распознать лица. {error}",
+            { Faces.Count: 0 } => "Лицо не найдено",
+            { EmptyCatalogue: true } when withProfiles => "База пуста",
+            _ => ""
+        };
+        SetStatus(message);
+        UpdateHighlightStatus(result);
+    }
+
+    // пустой выбор, отсутствие совпадений и ошибка профилей сообщаются отдельно от детекции
+    private void UpdateHighlightStatus(FaceVideoResult? result) {
+        FaceRecognitionAppearance appearance = preview.Appearance;
+        bool withProfiles = methodEnabled && recognitionMode == FaceRecognitionMode.WithProfiles;
+        string message = appearance.HighlightEnabled ? result switch {
+            _ when appearance.HighlightedProfiles.Count == 0 => "Выберите профили для подсветки.",
+            { ProfileError: { } error } when !withProfiles => $"Подсветка недоступна. {error}",
+            { EmptyCatalogue: true, Faces.Count: > 0 } when !withProfiles => "База пуста",
+            { Error: null, ProfileError: null, EmptyCatalogue: false, Faces.Count: > 0 }
+                when !result.Faces.Any(appearance.IsHighlighted) => "Совпадений с выбранными профилями нет",
+            _ => ""
+        } : "";
+        highlightStatus.Text = message;
+        highlightStatus.IsVisible = ShowsResult && message.Length > 0;
+    }
 
     // текст пустого состояния объявляется только в выбранном представлении
     private void SetStatus(string message) {

@@ -20,6 +20,7 @@ internal sealed class FaceRecognitionPreview : Control {
     private bool ownsBitmap;
     private FaceVideoResult? result;
     public FaceRecognitionAppearance Appearance { get; } = new();
+    public FaceVideoResult? CurrentResult => result;
 
     // заменяем пиксели и подписи вместе, сохраняя bitmap только текущего фото или кадра
     public void ShowImage(FaceImage image, FaceVideoResult? recognized = null) => Show(CreateBitmap(image), recognized, owns: true);
@@ -42,7 +43,10 @@ internal sealed class FaceRecognitionPreview : Control {
         string name = "Кадр распознавания";
         if (result is { Faces.Count: > 0 } recognized) {
             string labels = string.Join(", ", recognized.Faces.Select(face => Appearance.Label(face, recognized)).OfType<string>());
-            name += labels.Length > 0 ? $". {labels}" : $". Найдено лиц: {recognized.Faces.Count}";
+            int visible = recognized.Faces.Count(face => Appearance.FrameColor(face, recognized) is not null);
+            if (visible > 0) {
+                name += labels.Length > 0 ? $". {labels}" : $". Найдено лиц: {visible}";
+            }
         }
         AutomationProperties.SetName(this, name);
         InvalidateVisual();
@@ -64,8 +68,10 @@ internal sealed class FaceRecognitionPreview : Control {
                 return;
             }
             foreach (RecognizedFace face in result.Faces) {
-                Rect bounds = FaceImportPreview.MapBounds(content, size.Width, size.Height, face.Bounds);
-                context.DrawRectangle(null, FramePen(face, result.ShowLabels), bounds);
+                if (Appearance.FrameColor(face, result) is { } color) {
+                    Rect bounds = FaceImportPreview.MapBounds(content, size.Width, size.Height, face.Bounds);
+                    context.DrawRectangle(null, FramePen(color), bounds);
+                }
             }
             if (!result.ShowLabels || result.EmptyCatalogue ||
                 !Appearance.ShowProfileNames && !Appearance.ShowUnknownLabels) {
@@ -74,16 +80,15 @@ internal sealed class FaceRecognitionPreview : Control {
 
             List<Rect> plaques = new(result.Faces.Count);
             foreach (RecognizedFace face in result.Faces) {
-                if (Appearance.Label(face, result) is not { } name) {
+                if (Appearance.Label(face, result) is not { } name || Appearance.FrameColor(face, result) is not { } color) {
                     continue;
                 }
                 Rect bounds = FaceImportPreview.MapBounds(content, size.Width, size.Height, face.Bounds);
-                Color color = Appearance.FrameColor(face, result.ShowLabels);
                 FormattedText label = new(name, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                     Typeface.Default, 14, PlaqueText(color));
                 Rect plaque = PlaceLabel(content, bounds, new Size(label.Width + 8, label.Height + 4), plaques);
                 plaques.Add(plaque);
-                context.FillRectangle(FramePen(face, result.ShowLabels).Brush!, plaque);
+                context.FillRectangle(FramePen(color).Brush!, plaque);
                 context.DrawText(label, new Point(plaque.X + 4, plaque.Y + 2));
             }
         }
@@ -132,8 +137,7 @@ internal sealed class FaceRecognitionPreview : Control {
     }
 
     // повторно используем кисть рамки и плашки для одного цвета палитры
-    private IPen FramePen(RecognizedFace face, bool profilesAvailable) {
-        Color color = Appearance.FrameColor(face, profilesAvailable);
+    private IPen FramePen(Color color) {
         if (!framePens.TryGetValue(color, out IPen? pen)) {
             framePens.Add(color, pen = new Pen(new SolidColorBrush(color), 2));
         }

@@ -9,7 +9,7 @@ using ImageVisionApp.Models;
 namespace ImageVisionApp.Services;
 
 internal sealed record FaceVideoResult(IReadOnlyList<RecognizedFace> Faces, bool EmptyCatalogue, string? Error,
-    TimeSpan? Delay, bool ShowLabels = true) {
+    TimeSpan? Delay, bool ShowLabels = true, string? ProfileError = null) {
     // ошибка одного слоя сохраняет возможность показать общий видеокадр
     public static FaceVideoResult Unavailable(string reason) => new([], false, reason, null);
 }
@@ -129,7 +129,7 @@ internal sealed class FaceVideoWork : IDisposable {
     private const long RecognitionScratch = 4L * 3 * 112 * 112 * 2;
     private readonly object gate = new();
     private readonly Stack<FaceRecognitionService> available = new();
-    private readonly Lazy<(FaceWorkspacePaths Paths, IReadOnlyList<FaceProfile>? Catalogue)> source;
+    private readonly Lazy<FaceRecognitionSource> source;
     private readonly FaceRecognitionMode mode;
     private readonly CancellationTokenSource ending = new();
     private readonly Task previousRetirement;
@@ -150,7 +150,7 @@ internal sealed class FaceVideoWork : IDisposable {
         Workers = workers;
         Limit = limit;
         this.mode = mode;
-        source = new(() => FaceRecognitionService.LoadSource(mode));
+        source = new(() => FaceRecognitionSource.Read(mode));
         previousRetirement = previous ?? Task.CompletedTask;
     }
 
@@ -221,7 +221,7 @@ internal sealed class FaceVideoWork : IDisposable {
                 return FaceVideoResult.Unavailable(problem);
             }
             try {
-                engine = Rent();
+                engine = Rent(current);
             }
             catch (Exception error) when (!current.IsCancellationRequested) {
                 string reason = $"Не удалось распознать лица. {error.Message}";
@@ -240,7 +240,7 @@ internal sealed class FaceVideoWork : IDisposable {
             finally {
                 Budget.ChangeInference(-1);
             }
-            return new(frame.Faces, frame.EmptyCatalogue, null, Stopwatch.GetElapsedTime(started), frame.ShowLabels);
+            return new(frame.Faces, frame.EmptyCatalogue, null, Stopwatch.GetElapsedTime(started), frame.ShowLabels, frame.ProfileError);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && ending.IsCancellationRequested) {
             return FaceVideoResult.Unavailable("Распознавание остановлено");
@@ -256,7 +256,7 @@ internal sealed class FaceVideoWork : IDisposable {
     }
 
     // повторно используем свободную модель, для параллельной работы создаем независимую
-    private FaceRecognitionService Rent() {
+    private FaceRecognitionService Rent(CancellationToken token) {
         lock (gate) {
             if (retired) {
                 throw new OperationCanceledException(ending.Token);
@@ -265,8 +265,7 @@ internal sealed class FaceVideoWork : IDisposable {
                 return engine;
             }
         }
-        var (paths, catalogue) = source.Value;
-        return new FaceRecognitionService(paths.CreatePipeline(mode), catalogue);
+        return source.Value.CreateEngine(token);
     }
 
     // модель в выполняющемся кадре освобождает только его работник

@@ -10,25 +10,60 @@ internal enum FaceRecognitionMode { DetectOnly, WithProfiles }
 
 internal sealed record FaceRecognitionMatch(FaceProfile? Profile, double? BestScore, double? NextScore);
 internal sealed record RecognizedFace(FaceBounds Bounds, FaceRecognitionMatch Match);
-internal sealed record FaceRecognitionFrame(FaceImage Image, IReadOnlyList<RecognizedFace> Faces, bool EmptyCatalogue, bool ShowLabels);
+internal sealed record FaceRecognitionFrame(FaceImage Image, IReadOnlyList<RecognizedFace> Faces, bool EmptyCatalogue,
+    bool ShowLabels, string? ProfileError);
 
-internal sealed class FaceRecognitionService(FacePipelineService pipeline, IReadOnlyList<FaceProfile>? profiles) : IDisposable {
-    internal const double AcceptanceThreshold = 0.363;
-
-    // в режиме детекции к локальной базе не обращаемся, в полном режиме читаем один снимок
-    internal static (FaceWorkspacePaths Paths, IReadOnlyList<FaceProfile>? Catalogue) LoadSource(FaceRecognitionMode mode) {
+internal sealed record FaceRecognitionSource(FaceWorkspacePaths Paths, IReadOnlyList<FaceProfile>? Catalogue, string? ProfileError) {
+    // читаем полный каталог один раз, а при ошибке оставляем данные для запуска YuNet
+    public static FaceRecognitionSource Read(FaceRecognitionMode mode) {
         FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
             Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable));
         if (mode == FaceRecognitionMode.DetectOnly) {
-            return (paths, null);
+            return new(paths, null, null);
         }
         try {
-            return (paths, new FaceProfileStore(paths.CheckoutRoot).Load());
+            return new(paths, ReadCatalogue(paths), null);
+        }
+        catch (InvalidOperationException error) {
+            return new(paths, null, error.Message);
+        }
+    }
+
+    // для списка настроек получаем снимок без моделей и передаем ошибку чтения
+    internal static IReadOnlyList<FaceProfile> LoadCatalogue() {
+        FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
+            Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable));
+        return ReadCatalogue(paths);
+    }
+
+    // каждый работник получает одну рабочую модель, при недоступном SFace сохраняем только детекцию
+    public FaceRecognitionService CreateEngine(CancellationToken token) {
+        token.ThrowIfCancellationRequested();
+        if (Catalogue is not null) {
+            try {
+                return new(Paths.CreatePipeline(), Catalogue);
+            }
+            catch (InvalidOperationException error) when (!token.IsCancellationRequested) {
+                return new(Paths.CreatePipeline(FaceRecognitionMode.DetectOnly), null, error.Message);
+            }
+        }
+        return new(Paths.CreatePipeline(FaceRecognitionMode.DetectOnly), null, ProfileError);
+    }
+
+    // проверяем схему и отделяем ошибку доступа к каталогу от ошибок моделей
+    private static IReadOnlyList<FaceProfile> ReadCatalogue(FaceWorkspacePaths paths) {
+        try {
+            return new FaceProfileStore(paths.CheckoutRoot).Load();
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException) {
             throw new InvalidOperationException($"База лиц недоступна. {error.Message}", error);
         }
     }
+}
+
+internal sealed class FaceRecognitionService(FacePipelineService pipeline, IReadOnlyList<FaceProfile>? profiles,
+    string? profileError = null) : IDisposable {
+    internal const double AcceptanceThreshold = 0.363;
 
     // рамки принадлежат одному входу, а признаки и подписи нужны только при работе с профилями
     public FaceRecognitionFrame Recognize(FaceImage image, CancellationToken token) {
@@ -47,7 +82,7 @@ internal sealed class FaceRecognitionService(FacePipelineService pipeline, IRead
             }
             faces[index] = new RecognizedFace(detection.Faces[index].Bounds, match);
         }
-        return new FaceRecognitionFrame(image, Array.AsReadOnly(faces), profiles is { Count: 0 }, profiles is not null);
+        return new FaceRecognitionFrame(image, Array.AsReadOnly(faces), profiles is { Count: 0 }, profiles is not null, profileError);
     }
 
     // берем максимум по образцам каждого профиля и отклоняем ничью между разными ID

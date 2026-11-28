@@ -11,6 +11,9 @@ namespace ImageVisionApp.Views;
 internal sealed partial class FaceRecognitionView {
     private bool methodEnabled = true;
     private FaceRecognitionMode recognitionMode = FaceRecognitionMode.WithProfiles;
+    private FaceRecognitionMode? InferenceMode => methodEnabled && recognitionMode == FaceRecognitionMode.WithProfiles ||
+        preview.Appearance.HighlightEnabled && preview.Appearance.HighlightedProfiles.Count > 0
+        ? FaceRecognitionMode.WithProfiles : methodEnabled ? FaceRecognitionMode.DetectOnly : null;
 
     // оставляем переключатель метода и его параметры в отдельной карточке рядом с предпросмотром
     private Border CreateMethodsCard() {
@@ -27,12 +30,10 @@ internal sealed partial class FaceRecognitionView {
             new TextBlock { Text = "Режим распознавания" }, detect, match, CreateAppearanceControls()
         }};
         StackPanel methods = new() { Spacing = 8, Children = {
-            new TextBlock { Text = "Методы лиц", FontSize = 17, FontWeight = FontWeight.Bold }, row, parameters
+            new TextBlock { Text = "Методы лиц", FontSize = 17, FontWeight = FontWeight.Bold }, row, parameters,
+            CreateHighlightControls()
         }};
-        settings.Click += (_, _) => {
-            parameters.IsVisible = parametersExpanded = !parametersExpanded;
-            UpdateAppearanceControls();
-        };
+        settings.Click += (_, _) => parameters.IsVisible = !parameters.IsVisible;
         enabled.Click += (_, _) => SetMethod(enabled.IsChecked == true, recognitionMode);
         detect.Click += (_, _) => SetMethod(methodEnabled, FaceRecognitionMode.DetectOnly);
         match.Click += (_, _) => SetMethod(methodEnabled, FaceRecognitionMode.WithProfiles);
@@ -45,18 +46,37 @@ internal sealed partial class FaceRecognitionView {
         };
     }
 
-    // сразу снимаем прежний слой и владельца, а новый запуск берет текущий оригинал
+    // обычный метод меняет потребность в расчете только если прежних данных недостаточно
     private void SetMethod(bool enabled, FaceRecognitionMode mode) {
         if (methodEnabled == enabled && recognitionMode == mode) {
             return;
         }
+        FaceRecognitionMode? previous = InferenceMode;
         methodEnabled = enabled;
         recognitionMode = mode;
         UpdateAppearanceControls();
-        ClearResult();
+        ApplyMethods(previous);
+    }
+
+    // при общей потребности в модели меняем вид готовых совпадений без нового кадра
+    private void ApplyMethods(FaceRecognitionMode? previous) {
+        preview.Appearance.RecognitionEnabled = methodEnabled;
+        preview.Appearance.RecognitionWithProfiles = recognitionMode == FaceRecognitionMode.WithProfiles;
         UpdateVisiblePane();
         UpdateInput();
-        SyncVideoMode();
-        QueueRefresh();
+        if (previous != InferenceMode) {
+            ClearResult();
+            SyncVideoMode();
+            QueueRefresh();
+        }
+        else {
+            preview.RefreshAppearance();
+            if (preview.CurrentResult is { } result) {
+                ShowResultStatus(result);
+            }
+            else {
+                UpdateHighlightStatus(null);
+            }
+        }
     }
 }
