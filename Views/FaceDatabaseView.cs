@@ -86,6 +86,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
     public bool NeedsLeaveDecision => LeaveBlocked || HasDraftChanges;
     public bool HasRecognitionWork => recognition.HasWork;
     public bool ShowsDatabase { get; private set; }
+    public FaceRecognitionView Recognition => recognition;
     public event Action? SectionChanged;
 
     // собираем независимые контролы лица, данные загружаются только при входе

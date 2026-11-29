@@ -47,7 +47,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private long issued;
     private long shown;
 
-    private bool ShowsResult => tabs.SelectedIndex == 1;
+    public bool ShowsResult => tabs.SelectedIndex == 1;
     public bool HasWork => !photoDecode.IsCompleted || !photoRecognition.IsCompleted || !profileOptionsRead.IsCompleted ||
         liveJobs.Exists(task => !task.IsCompleted) || model?.HasFaceVideoWork == true;
 
@@ -68,7 +68,10 @@ internal sealed partial class FaceRecognitionView : UserControl {
             Children = { header } };
         Grid.SetRow(previews, 1);
         layout.Children.Add(previews);
-        StackPanel feedback = new() { Spacing = 3, Children = { status, highlightStatus } };
+        Grid feedback = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8,
+            Children = { new StackPanel { Spacing = 3, Children = { status, highlightStatus } }, savePhoto } };
+        Grid.SetColumn(savePhoto, 1);
+        savePhoto.Click += (_, _) => SavePhotoRequested?.Invoke();
         Grid.SetRow(feedback, 2);
         layout.Children.Add(feedback);
         Grid workspace = new() { ColumnDefinitions = new ColumnDefinitions("305,*"), ColumnSpacing = 12,
@@ -185,6 +188,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             default:
                 return;
         }
+        RefreshSaveAvailability();
         QueueRefresh();
     }
 
@@ -201,6 +205,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         inputEmpty.IsVisible = input.Source is null;
         inputEmpty.Text = model?.CurrentDocument?.Kind == MediaKind.Video
             ? model.VideoEditorSourceNotice ?? "Ожидаем видеокадр" : "Откройте фото или видео";
+        RefreshSaveAvailability();
     }
 
     // переключаем просмотр, скрывая статус распознавания при показе входа
@@ -211,6 +216,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         unprocessed.IsVisible = !preview.IsVisible;
         status.IsVisible = ShowsResult && !string.IsNullOrEmpty(status.Text);
         highlightStatus.IsVisible = ShowsResult && !string.IsNullOrEmpty(highlightStatus.Text);
+        RefreshSaveAvailability();
     }
 
     // объединяем события пикселей, штампа и шкалы в один проход после общего тика
@@ -307,6 +313,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             ClearResult();
         }
         preview.ShowBitmap(prepared.Bitmap, prepared.Result);
+        shownLive = null;
         presentingPrepared = true;
         previewHasNoResult = false;
         ShowResultStatus(prepared.Result);
@@ -329,6 +336,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
                 shown = sequence;
                 if (recognized.Image is { } image) {
                     preview.ShowImage(image, recognized.Result);
+                    shownLive = (frame, worker);
                     previewHasNoResult = false;
                     worker.Budget.Presented(acceptedAt);
                 }
@@ -365,6 +373,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             _ = DisposeStopAsync(Task.WhenAll(Task.WhenAll(liveJobs), wake), ending);
         }
         submitted = null;
+        shownLive = null;
         photoRecognitionRequested = false;
         stopPhotoRecognition?.Cancel();
         preview.ShowBitmap(null);
@@ -372,6 +381,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         presentingPrepared = false;
         SetStatus("");
         UpdateHighlightStatus(null);
+        RefreshSaveAvailability();
     }
 
     // отвязываем общий bitmap до освобождения или замены его владельцем
@@ -380,6 +390,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             preview.ShowBitmap(null);
             previewHasNoResult = true;
             presentingPrepared = false;
+            RefreshSaveAvailability();
         }
     }
 
@@ -428,6 +439,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         };
         SetStatus(message);
         UpdateHighlightStatus(result);
+        RefreshSaveAvailability();
     }
 
     // пустой выбор, отсутствие совпадений и ошибка профилей сообщаются отдельно от детекции

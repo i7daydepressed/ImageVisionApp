@@ -8,7 +8,7 @@ namespace ImageVisionApp.ViewModels;
 
 public partial class MainViewModel {
     // фиксируем выбранную подвкладку и принятые параметры до открытия фоновой задачи
-    internal VideoExportPlan CaptureVideoExportPlan(VideoExportView view) {
+    internal VideoExportPlan CaptureVideoExportPlan(VideoExportView view, FaceVideoExportPlan? faces = null) {
         Dispatcher.UIThread.VerifyAccess();
         if (CurrentDocument is not { Kind: MediaKind.Video, SourcePath: { } path } document ||
             videoFileIdentity is not { } identity) {
@@ -26,6 +26,9 @@ public partial class MainViewModel {
             VideoExportView.SequenceInput => ("Работа с видеорядом · Вход", composition.BaseInput),
             VideoExportView.SequenceOutput => ("Работа с видеорядом · Результат",
                 HasActiveVideoSequenceEffect ? VideoPipelineStage.VideoSequence : VideoPipelineStage.Original),
+            VideoExportView.FacesInput => ("Лица · Вход", VideoPipelineStage.Original),
+            VideoExportView.FacesOutput when faces is not null => ("Лица · Результат", VideoPipelineStage.Faces),
+            VideoExportView.FacesOutput => throw new InvalidOperationException("Настройки результата лиц недоступны"),
             _ => throw new ArgumentOutOfRangeException(nameof(view))
         };
         bool needsAnalysis = output == VideoPipelineStage.Analysis ||
@@ -55,7 +58,7 @@ public partial class MainViewModel {
             details.AddRange(DescribeVideoSequenceComposition(composition));
         }
         return new(string.Join(Environment.NewLine, details), document, identity, route, output, videoEditorPlan,
-            analysis, composition);
+            analysis, composition, output == VideoPipelineStage.Faces ? faces : null);
     }
 
     // показываем подложку и фактические источники всех включённых слоёв в подтверждении записи

@@ -144,6 +144,9 @@ internal sealed class FaceVideoWork : IDisposable {
     public long Limit { get; }
     public Task Drained => drained.Task;
 
+    // экспорт берет тот же снимок базы, но открывает собственную модель
+    internal FaceRecognitionSource ReadSourceForExport() => source.Value;
+
     // каждый работник получает модели выбранного режима, каталог один на все поколение
     public FaceVideoWork(FaceVideoBudget budget, int workers, long limit, FaceRecognitionMode mode, Task? previous = null) {
         Budget = budget;

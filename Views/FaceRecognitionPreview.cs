@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Avalonia;
@@ -15,12 +13,12 @@ using ImageVisionApp.Services;
 namespace ImageVisionApp.Views;
 
 internal sealed class FaceRecognitionPreview : Control {
-    private readonly Dictionary<Color, IPen> framePens = new();
     private Bitmap? bitmap;
     private bool ownsBitmap;
     private FaceVideoResult? result;
     public FaceRecognitionAppearance Appearance { get; } = new();
     public FaceVideoResult? CurrentResult => result;
+    public Bitmap? CurrentBitmap => bitmap;
 
     // заменяем пиксели и подписи вместе, сохраняя bitmap только текущего фото или кадра
     public void ShowImage(FaceImage image, FaceVideoResult? recognized = null) => Show(CreateBitmap(image), recognized, owns: true);
@@ -42,8 +40,9 @@ internal sealed class FaceRecognitionPreview : Control {
     public void RefreshAppearance() {
         string name = "Кадр распознавания";
         if (result is { Faces.Count: > 0 } recognized) {
-            string labels = string.Join(", ", recognized.Faces.Select(face => Appearance.Label(face, recognized)).OfType<string>());
-            int visible = recognized.Faces.Count(face => Appearance.FrameColor(face, recognized) is not null);
+            FaceAppearanceSnapshot appearance = Appearance.Capture();
+            string labels = string.Join(", ", recognized.Faces.Select(face => appearance.Label(face, recognized)).OfType<string>());
+            int visible = recognized.Faces.Count(face => appearance.FrameColor(face, recognized) is not null);
             if (visible > 0) {
                 name += labels.Length > 0 ? $". {labels}" : $". Найдено лиц: {visible}";
             }
@@ -63,96 +62,8 @@ internal sealed class FaceRecognitionPreview : Control {
         PixelSize size = bitmap.PixelSize;
         Rect content = FaceImportPreview.Fit(Bounds.Size, size.Width, size.Height);
         context.DrawImage(bitmap, new Rect(bitmap.Size), content);
-        using (context.PushClip(content)) {
-            if (result is null) {
-                return;
-            }
-            foreach (RecognizedFace face in result.Faces) {
-                if (Appearance.FrameColor(face, result) is { } color) {
-                    Rect bounds = FaceImportPreview.MapBounds(content, size.Width, size.Height, face.Bounds);
-                    context.DrawRectangle(null, FramePen(color), bounds);
-                }
-            }
-            if (!result.ShowLabels || result.EmptyCatalogue ||
-                !Appearance.ShowProfileNames && !Appearance.ShowUnknownLabels) {
-                return;
-            }
-
-            List<Rect> plaques = new(result.Faces.Count);
-            foreach (RecognizedFace face in result.Faces) {
-                if (Appearance.Label(face, result) is not { } name || Appearance.FrameColor(face, result) is not { } color) {
-                    continue;
-                }
-                Rect bounds = FaceImportPreview.MapBounds(content, size.Width, size.Height, face.Bounds);
-                FormattedText label = new(name, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                    Typeface.Default, 14, PlaqueText(color));
-                Rect plaque = PlaceLabel(content, bounds, new Size(label.Width + 8, label.Height + 4), plaques);
-                plaques.Add(plaque);
-                context.FillRectangle(FramePen(color).Brush!, plaque);
-                context.DrawText(label, new Point(plaque.X + 4, plaque.Y + 2));
-            }
-        }
-    }
-
-    // ставим подпись над лицом, а при пересечении ищем свободное место по вертикали
-    private static Rect PlaceLabel(Rect content, Rect face, Size size, IReadOnlyList<Rect> plaques) {
-        double width = Math.Min(size.Width, content.Width);
-        double height = Math.Min(size.Height, content.Height);
-        double left = Math.Clamp(face.Left, content.Left, Math.Max(content.Left, content.Right - width));
-        double top = Math.Clamp(face.Top - height, content.Top, Math.Max(content.Top, content.Bottom - height));
-        Rect preferred = new(left, top, width, height);
-        Rect? placed = ShiftLabel(content, preferred, plaques, upward: true) ??
-            ShiftLabel(content, preferred, plaques, upward: false);
-        if (placed is { } free) {
-            return free;
-        }
-
-        // если вертикаль занята, пробуем край с большим горизонтальным сдвигом
-        double rightmost = Math.Max(content.Left, content.Right - width);
-        double opposite = left - content.Left < rightmost - left ? rightmost : content.Left;
-        Rect fallback = new(opposite, top, width, height);
-        return ShiftLabel(content, fallback, plaques, upward: true) ??
-            ShiftLabel(content, fallback, plaques, upward: false) ?? preferred;
-    }
-
-    // перескакиваем за каждый мешающий прямоугольник, пока не выйдем за пределы кадра
-    private static Rect? ShiftLabel(Rect content, Rect candidate, IReadOnlyList<Rect> plaques, bool upward) {
-        const double gap = 2;
-        double lastTop = Math.Max(content.Top, content.Bottom - candidate.Height);
-        while (candidate.Top >= content.Top && candidate.Top <= lastTop) {
-            bool shifted = false;
-            foreach (Rect used in plaques) {
-                if (candidate.Intersects(used)) {
-                    double top = upward ? used.Top - candidate.Height - gap : used.Bottom + gap;
-                    candidate = new Rect(candidate.X, top, candidate.Width, candidate.Height);
-                    shifted = true;
-                    break;
-                }
-            }
-            if (!shifted) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    // повторно используем кисть рамки и плашки для одного цвета палитры
-    private IPen FramePen(Color color) {
-        if (!framePens.TryGetValue(color, out IPen? pen)) {
-            framePens.Add(color, pen = new Pen(new SolidColorBrush(color), 2));
-        }
-        return pen;
-    }
-
-    // выбираем более контрастный текст по относительной яркости фона плашки
-    private static IBrush PlaqueText(Color color) {
-        double luminance = 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
-        return luminance >= 0.179 ? Brushes.Black : Brushes.White;
-
-        // переводим восьмибитный канал sRGB в линейную яркость
-        static double Linear(byte channel) {
-            double value = channel / 255d;
-            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        if (result is not null) {
+            FaceOverlayRenderer.Draw(context, content, size, result, Appearance.Capture());
         }
     }
 

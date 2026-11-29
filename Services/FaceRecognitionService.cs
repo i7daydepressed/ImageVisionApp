@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
+using Avalonia;
 using ImageVisionApp.Models;
+using OpenCvSharp;
 
 namespace ImageVisionApp.Services;
 
@@ -131,6 +134,24 @@ internal sealed class FaceRecognitionService(FacePipelineService pipeline, IRead
             }
         }
         return FaceImage.TakeBgr8(width, height, bgr);
+    }
+
+    // для вывода в полном размере модель получает тот же BGR Area, что и точный предпросмотр
+    internal static FaceImage CopyExportImage(VideoEditorFrame frame, CancellationToken token) {
+        PixelSize size = VideoPreviewDimensions.Fit(frame.Size);
+        if (size == frame.Size) {
+            return CopyVideoImage(frame, token);
+        }
+        token.ThrowIfCancellationRequested();
+        using Mat bgra = frame.BorrowBgra();
+        using Mat bgr = new();
+        using Mat reduced = new();
+        Cv2.CvtColor(bgra, bgr, ColorConversionCodes.BGRA2BGR);
+        Cv2.Resize(bgr, reduced, new OpenCvSharp.Size(size.Width, size.Height), interpolation: InterpolationFlags.Area);
+        token.ThrowIfCancellationRequested();
+        byte[] pixels = new byte[FaceImage.GetBgr8Length(size.Width, size.Height)];
+        Marshal.Copy(reduced.Data, pixels, 0, pixels.Length);
+        return FaceImage.TakeBgr8(size.Width, size.Height, pixels);
     }
 
     // считаем косинус с реальными нормами обоих сохраненных массивов

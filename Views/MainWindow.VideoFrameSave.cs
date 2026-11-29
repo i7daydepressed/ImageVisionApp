@@ -35,12 +35,19 @@ public partial class MainWindow {
     }
 
     private bool CanRequestVideoFrameSave => !videoFrameSaveBusy && videoExportStop is null &&
-        videoDragDocument is null && !IsComparisonPageVisible;
+        videoDragDocument is null && !IsComparisonPageVisible && !IsFacesDatabaseVisible;
 
     // доступность команды меню следует за готовностью растра выбранного вида
     private void UpdateVideoFrameSaveMenuItem() =>
         videoFrameSaveMenuItem.IsEnabled = CanRequestVideoFrameSave && DataContext is MainViewModel viewModel &&
-            viewModel.CanSaveVideoFrame(SelectedVideoExportView(viewModel));
+            CanSaveSelectedVideoFrame(viewModel);
+
+    // для результата лиц нужен именно готовый рисунок выбранного кадра
+    private bool CanSaveSelectedVideoFrame(MainViewModel viewModel) {
+        VideoExportView view = SelectedVideoExportView(viewModel);
+        return view == VideoExportView.FacesOutput
+            ? facesPage?.Recognition.CanSaveVideoResult == true : viewModel.CanSaveVideoFrame(view);
+    }
 
     // сохраняем снимок нажатого вида, даже если номер кадра позже сменится в том же документе
     private async void SaveVideoFrameButton_OnClick(object? sender, RoutedEventArgs e) {
@@ -54,7 +61,9 @@ public partial class MainWindow {
         UpdateVideoFrameSaveButton();
         try {
             VideoExportView view = SelectedVideoExportView(viewModel);
-            if (viewModel.CapturePausedVideoFramePng(view) is not { } png) {
+            byte[]? png = view == VideoExportView.FacesOutput
+                ? facesPage?.Recognition.CaptureVideoResultPng() : viewModel.CapturePausedVideoFramePng(view);
+            if (png is null) {
                 return;
             }
 
@@ -64,6 +73,8 @@ public partial class MainWindow {
                 VideoExportView.AnalysisOutput => "analysis_result",
                 VideoExportView.SequenceInput => "video_sequence_input",
                 VideoExportView.SequenceOutput => "video_sequence_result",
+                VideoExportView.FacesInput => "faces_input",
+                VideoExportView.FacesOutput => "faces_result",
                 _ => "original"
             };
             string stamp = TimeSpan.FromMilliseconds(viewModel.PlaybackStatus.Position).ToString(@"hh\-mm\-ss\.fff", CultureInfo.InvariantCulture);
@@ -79,7 +90,7 @@ public partial class MainWindow {
 
             string destination = file.TryGetLocalPath() ??
                 throw new IOException("Выберите локальную папку для сохранения PNG.");
-            await WriteVideoFramePngAsync(png, source, Path.GetFullPath(destination));
+            await WriteMediaPngAsync(png, source, Path.GetFullPath(destination));
             ShowNotice($"Кадр сохранён: {file.Name}");
         }
         catch (Exception error) {
@@ -101,16 +112,16 @@ public partial class MainWindow {
         }
     }
 
-    // публикуем полностью записанный png в той же папке и защищаем исходный ролик
-    private static async Task WriteVideoFramePngAsync(byte[] png, string source, string destination) {
+    // публикуем полностью записанный png в той же папке и защищаем исходный файл
+    private static async Task WriteMediaPngAsync(byte[] png, string? source, string destination) {
         if (!Path.GetExtension(destination).Equals(".png", StringComparison.OrdinalIgnoreCase)) {
             throw new IOException("Укажите имя файла с расширением .png.");
         }
         VideoFileIdentity? destinationIdentity = VideoFileIdentity.TryCapture(destination);
-        if (string.Equals(Path.GetFullPath(source), destination, StringComparison.Ordinal) ||
+        if (source is not null && (string.Equals(Path.GetFullPath(source), destination, StringComparison.Ordinal) ||
             destinationIdentity is { } existing && VideoFileIdentity.TryCapture(source) is { } original &&
-            existing.Device == original.Device && existing.FileId == original.FileId) {
-            throw new IOException("Выберите другое имя. Перезапись исходного ролика недоступна.");
+            existing.Device == original.Device && existing.FileId == original.FileId)) {
+            throw new IOException("Выберите другое имя. Перезапись исходного файла недоступна.");
         }
 
         bool replace = File.Exists(destination);

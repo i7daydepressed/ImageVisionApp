@@ -44,7 +44,7 @@ public partial class MainViewModel {
         }
 
         return view switch {
-            VideoExportView.Original => original,
+            VideoExportView.Original or VideoExportView.FacesInput => original,
             VideoExportView.EditorOutput when VideoEditorNotice is null &&
                 (!videoEditorPlan.HasSteps || preparedSource is not null || videoEditorOutputFrame == videoEditorFrame) =>
                 VideoEditorPreviewFrame,
@@ -57,6 +57,9 @@ public partial class MainViewModel {
             _ => null
         };
     }
+
+    // лица проверяют собственный слой после общей проверки неподвижного оригинала
+    internal Bitmap? ReadPausedFacesOriginal() => GetPausedVideoFrameForSave(VideoExportView.FacesInput);
 
     // на точном шаге различаем физические кадры, даже когда их PTS совпадают
     private bool IsCurrentSequenceFrameForSave() {

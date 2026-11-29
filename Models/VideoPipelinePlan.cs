@@ -12,7 +12,8 @@ internal enum VideoPipelineStage {
     Original = 1,
     Editing = 2,
     Analysis = 4,
-    VideoSequence = 8
+    VideoSequence = 8,
+    Faces = 16
 }
 
 internal sealed class VideoPipelinePlan {
@@ -29,10 +30,11 @@ internal sealed class VideoPipelinePlan {
     }
 
     private static readonly VideoPipelineStage[] StageOrder = [
-        VideoPipelineStage.Original, VideoPipelineStage.Editing, VideoPipelineStage.Analysis, VideoPipelineStage.VideoSequence
+        VideoPipelineStage.Original, VideoPipelineStage.Editing, VideoPipelineStage.Analysis, VideoPipelineStage.VideoSequence,
+        VideoPipelineStage.Faces
     ];
 
-    private const VideoPipelineStage ValidStages =
+    private const VideoPipelineStage ValidInputs =
         VideoPipelineStage.Original | VideoPipelineStage.Editing | VideoPipelineStage.Analysis | VideoPipelineStage.VideoSequence;
 
     // проверяем все связи, затем оставляем в очереди только предков выбранного выхода
@@ -40,7 +42,7 @@ internal sealed class VideoPipelinePlan {
         VideoPipelineStage output, [NotNullWhen(true)] out VideoPipelinePlan? plan, out string? error) {
         plan = null;
         error = null;
-        if (((analysisInputs | sequenceInputs) & ~ValidStages) != 0 || !StageOrder.Contains(output)) {
+        if (((analysisInputs | sequenceInputs) & ~ValidInputs) != 0 || !StageOrder.Contains(output)) {
             error = "Выбран неизвестный участок обработки";
             return false;
         }
@@ -105,10 +107,11 @@ internal sealed class VideoPipelinePlan {
         }
     }
 
-    // участок редактирования всегда начинается с оригинала, остальные получают выбранные входы
+    // редактирование и лица используют оригинал, анализ и видеоряд получают выбранные входы
     private static VideoPipelineStage GetInputs(VideoPipelineStage stage,
         VideoPipelineStage analysisInputs, VideoPipelineStage sequenceInputs) => stage switch {
         VideoPipelineStage.Editing => VideoPipelineStage.Original,
+        VideoPipelineStage.Faces => VideoPipelineStage.Original,
         VideoPipelineStage.Analysis => analysisInputs,
         VideoPipelineStage.VideoSequence => sequenceInputs,
         _ => VideoPipelineStage.None
@@ -128,6 +131,7 @@ internal sealed class VideoPipelinePlan {
         VideoPipelineStage.Editing => "Редактирование",
         VideoPipelineStage.Analysis => "Анализ",
         VideoPipelineStage.VideoSequence => "Видеоряд",
+        VideoPipelineStage.Faces => "Лица",
         _ => throw new ArgumentOutOfRangeException(nameof(stage))
     };
 }

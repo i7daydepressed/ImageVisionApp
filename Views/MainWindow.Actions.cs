@@ -67,7 +67,7 @@ public partial class MainWindow {
                 using MemoryStream memoryStream = new();
                 await inputStream.CopyToAsync(memoryStream);
                 if (!mediaWindowClosed && ReferenceEquals(DataContext, viewModel)) {
-                    viewModel.LoadImage(memoryStream.ToArray(), file.Name);
+                    viewModel.LoadPhotoFile(memoryStream.ToArray(), file.Name, file.TryGetLocalPath());
                 }
             }
         }

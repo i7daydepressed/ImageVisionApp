@@ -34,6 +34,11 @@ public partial class MainViewModel {
     internal bool IsFaceVideoPrepared => preparedSource is not null || preparedOpening is not null;
     internal bool HasFaceVideoWork => faceVideoWork is not null || !retiredFaceWork.IsCompleted;
 
+    // используем каталог только владельца этого видео и запрошенного конвейера
+    internal FaceVideoWork? FindFaceExportOwner(MediaDocument document, FaceRecognitionMode mode) =>
+        ReferenceEquals(CurrentDocument, document) && ReferenceEquals(faceVideoDocument, document) &&
+        faceVideoMode == mode ? faceVideoWork : null;
+
     // разрешаем результату только одну пару из видео и режима, выключение также отзывает владельца
     internal void SetFaceVideoMode(FaceRecognitionMode? mode, bool settingsChanged = false) {
         MediaDocument? document = mode is not null && CurrentDocument is { Kind: MediaKind.Video } video ? video : null;

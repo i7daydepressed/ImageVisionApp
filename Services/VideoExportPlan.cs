@@ -6,11 +6,13 @@ using ImageVisionApp.Models;
 
 namespace ImageVisionApp.Services;
 
-internal enum VideoExportView { Original, EditorOutput, AnalysisInput, AnalysisOutput, SequenceInput, SequenceOutput }
+internal enum VideoExportView { Original, EditorOutput, AnalysisInput, AnalysisOutput, SequenceInput, SequenceOutput, FacesInput, FacesOutput }
+
+internal sealed record FaceVideoExportPlan(FaceAppearanceSnapshot Appearance, FaceRecognitionSource? Source);
 
 internal sealed record VideoExportPlan(string Caption, MediaDocument Document, VideoFileIdentity Identity,
     VideoPipelinePlan Route, VideoPipelineStage Output, VideoEditorPlan Editor, VideoSequenceAnalysisPlan? Analysis,
-    VideoSequenceCompositionPlan Composition) {
+    VideoSequenceCompositionPlan Composition, FaceVideoExportPlan? Faces = null) {
     // подложка определяет конечные размеры, даже если отдельные слои считались по повёрнутому кадру
     public PixelSize GetOutputSize(PixelSize sourceSize) => GetStageSize(Output, sourceSize);
 
@@ -20,7 +22,7 @@ internal sealed record VideoExportPlan(string Caption, MediaDocument Document, V
 
     // при экспорте поворот подложки нужен и для квадратного кадра
     internal VideoEditorGeometry GetStageGeometry(VideoPipelineStage stage, PixelSize sourceSize) => stage switch {
-        VideoPipelineStage.Original => new(sourceSize, 0),
+        VideoPipelineStage.Original or VideoPipelineStage.Faces => new(sourceSize, 0),
         VideoPipelineStage.Editing => Editor.GetGeometry(sourceSize),
         VideoPipelineStage.Analysis => Analysis!.GetOutputGeometry(sourceSize),
         VideoPipelineStage.VideoSequence => GetStageGeometry(Composition.BaseInput, sourceSize),
@@ -35,6 +37,7 @@ internal sealed class VideoExportProcessor : IDisposable {
     private readonly VideoExportPlan plan;
     private readonly PixelSize sourceSize;
     private readonly VideoSequenceComposite? composite;
+    private readonly FaceRecognitionService? faceEngine;
     private long nextOrdinal;
     private VideoPresentationTime? nextTime;
     private bool disposed;
@@ -45,6 +48,10 @@ internal sealed class VideoExportProcessor : IDisposable {
         this.sourceSize = sourceSize;
         if (plan.Route.Stages.Contains(VideoPipelineStage.VideoSequence)) {
             composite = new(plan.Composition, stage => plan.GetStageGeometry(stage, sourceSize));
+        }
+        if (plan.Output == VideoPipelineStage.Faces) {
+            FaceVideoExportPlan faces = plan.Faces ?? throw new InvalidOperationException("Настройки результата лиц недоступны");
+            faceEngine = faces.Source?.CreateEngine(token);
         }
     }
 
@@ -60,6 +67,7 @@ internal sealed class VideoExportProcessor : IDisposable {
         VideoEditorFrame? edited = null;
         VideoEditorFrame? analysis = null;
         VideoEditorFrame? sequence = null;
+        VideoEditorFrame? faces = null;
         VideoEditorFrame? transferred = null;
         try {
             foreach (VideoPipelineStage stage in plan.Route.Stages) {
@@ -77,6 +85,9 @@ internal sealed class VideoExportProcessor : IDisposable {
                             throw new InvalidDataException("Не готов результат видеоряда");
                         sequence = VideoEditorFrame.FromForeground(frame, maskOnly: false, token);
                         break;
+                    case VideoPipelineStage.Faces when faceEngine is not null:
+                        faces = RenderFaces(input.Pixels, token);
+                        break;
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -93,6 +104,7 @@ internal sealed class VideoExportProcessor : IDisposable {
             if (!ReferenceEquals(edited, transferred)) { edited?.Dispose(); }
             if (!ReferenceEquals(analysis, transferred)) { analysis?.Dispose(); }
             if (!ReferenceEquals(sequence, transferred)) { sequence?.Dispose(); }
+            if (!ReferenceEquals(faces, transferred)) { faces?.Dispose(); }
         }
 
         VideoEditorFrame Pixels(VideoPipelineStage stage) => stage switch {
@@ -100,14 +112,28 @@ internal sealed class VideoExportProcessor : IDisposable {
             VideoPipelineStage.Editing when edited is not null => edited,
             VideoPipelineStage.Analysis when analysis is not null => analysis,
             VideoPipelineStage.VideoSequence when sequence is not null => sequence,
+            VideoPipelineStage.Faces => faces ?? input.Pixels,
             _ => throw new InvalidOperationException("Не готов обязательный участок выбранного вида")
         };
+    }
+
+    // используем один снимок профилей и рисуем найденные рамки поверх полного оригинала
+    private VideoEditorFrame RenderFaces(VideoEditorFrame original, CancellationToken token) {
+        FaceAppearanceSnapshot appearance = plan.Faces!.Appearance;
+        var modelImage = FaceRecognitionService.CopyExportImage(original, token);
+        FaceRecognitionFrame found = faceEngine!.Recognize(modelImage, token);
+        if (found.ProfileError is { } error && !appearance.KeepsDetectionOnProfileError) {
+            throw new InvalidOperationException($"Не удалось подготовить результат лиц. {error}");
+        }
+        FaceVideoResult layer = new(found.Faces, found.EmptyCatalogue, null, null, found.ShowLabels, found.ProfileError);
+        return FaceOverlayRenderer.ComposeVideo(original, new PixelSize(modelImage.Width, modelImage.Height), layer, appearance, token);
     }
 
     // освобождаем накопленное состояние независимо от исхода записи
     public void Dispose() {
         if (disposed) { return; }
         disposed = true;
+        faceEngine?.Dispose();
         composite?.Dispose();
     }
 }

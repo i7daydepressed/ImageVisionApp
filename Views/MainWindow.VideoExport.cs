@@ -30,7 +30,7 @@ public partial class MainWindow {
 
     // фиксируем выбранный вид до диалогов и передаём фоновой задаче независимый снимок
     private async void ExportVideoButton_OnClick(object? sender, RoutedEventArgs e) {
-        if (videoExportStop is not null || videoFrameSaveBusy || IsComparisonPageVisible ||
+        if (videoExportStop is not null || videoFrameSaveBusy || IsComparisonPageVisible || IsFacesDatabaseVisible ||
             DataContext is not MainViewModel { CurrentDocument: { Kind: MediaKind.Video, SourcePath: not null } document } viewModel) {
             return;
         }
@@ -40,7 +40,22 @@ public partial class MainWindow {
         videoExportButton.IsEnabled = false;
         UpdateVideoFrameSaveButton();
         try {
-            VideoExportPlan plan = viewModel.CaptureVideoExportPlan(SelectedVideoExportView(viewModel));
+            VideoExportView view = SelectedVideoExportView(viewModel);
+            FaceVideoExportPlan? faces = null;
+            if (view == VideoExportView.FacesOutput) {
+                var (mode, appearance) = facesPage!.Recognition.CaptureExportStyle();
+                FaceRecognitionSource? catalogue = null;
+                if (mode is { } selected) {
+                    FaceVideoWork? owner = viewModel.FindFaceExportOwner(document, selected);
+                    catalogue = await Task.Run(() => owner?.ReadSourceForExport() ?? FaceRecognitionSource.Read(selected), stop.Token);
+                }
+                faces = new(appearance, catalogue);
+            }
+            if (mediaWindowClosed || stop.IsCancellationRequested || !ReferenceEquals(viewModel, DataContext) ||
+                !ReferenceEquals(document, viewModel.CurrentDocument)) {
+                return;
+            }
+            VideoExportPlan plan = viewModel.CaptureVideoExportPlan(view, faces);
             if (!await ConfirmVideoExportAsync(plan.Caption) || mediaWindowClosed || stop.IsCancellationRequested) {
                 return;
             }
@@ -88,6 +103,9 @@ public partial class MainWindow {
 
     // учитываем выбранный «Вход» или «Результат», а также исходный вид редактора
     private VideoExportView SelectedVideoExportView(MainViewModel viewModel) {
+        if (IsFacesPageVisible && !IsFacesDatabaseVisible) {
+            return facesPage!.Recognition.ShowsResult ? VideoExportView.FacesOutput : VideoExportView.FacesInput;
+        }
         if (ReferenceEquals(pageHost.Content, videoForegroundPage)) {
             return videoForegroundTabs.SelectedIndex == 1 ? VideoExportView.SequenceOutput : VideoExportView.SequenceInput;
         }

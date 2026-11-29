@@ -52,6 +52,8 @@ public partial class MainWindow {
         videoForegroundPage = CreateVideoForegroundPage();
         facesPage = new FaceDatabaseView(this);
         facesPage.SectionChanged += UpdateFacesSection;
+        facesPage.Recognition.SavePhotoRequested += SaveFacesPhoto;
+        facesPage.Recognition.OutputChanged += UpdateVideoFrameSaveButton;
 
         informationPageButton.Click += async (_, _) => await NavigateMainPageAsync(simplePage);
         editingPageButton.Click += async (_, _) => await NavigateMainPageAsync(editingPage);
@@ -138,6 +140,7 @@ public partial class MainWindow {
             videoDragDocument = null;
             facesPage!.Activate();
         }
+        UpdateVideoFrameSaveButton();
     }
 
     // скрываем общий таймлайн в базе и не переносим туда удержание клавиш
@@ -145,6 +148,7 @@ public partial class MainWindow {
         videoSpaceHeld = videoPreviewUpHeld = false;
         videoDragDocument = null;
         UpdateAnalysisSection();
+        UpdateVideoFrameSaveButton();
     }
 
     // пробел на входе в «Лица» остается командой кнопки при открытом видео

@@ -52,7 +52,10 @@ public partial class MainViewModel : ViewModelBase{
         = "Изображение не выбрано";
 
     // готовим фото и передаем его вместе с метаданными и предпросмотрами на замену документа
-    public void LoadImage(byte[] imageData, string fileName) {
+    public void LoadImage(byte[] imageData, string fileName) => LoadPhotoFile(imageData, fileName, null);
+
+    // сохраняем путь открытого фото для проверки назначения перед записью
+    internal void LoadPhotoFile(byte[] imageData, string fileName, string? sourcePath) {
         // сначала готовим новый документ, при ошибке прежние байты, очередь и Bitmap остаются
         byte[] nextImageData = (byte[])imageData.Clone();
         ImageInfo nextImageInfo = imageStatsFileService.readImageInfo(nextImageData, fileName);
@@ -73,7 +76,7 @@ public partial class MainViewModel : ViewModelBase{
         }
 
         // кэш и предпросмотры публикуют один подготовленный документ
-        CommitDocument(new MediaDocument(MediaKind.Image, fileName, null), nextImageData, nextImageInfo,
+        CommitDocument(new MediaDocument(MediaKind.Image, fileName, sourcePath), nextImageData, nextImageInfo,
             nextComparison, nextOriginalImage, nextModifiedImage, null);
     }
 

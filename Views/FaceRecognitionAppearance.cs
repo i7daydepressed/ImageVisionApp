@@ -1,14 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using Avalonia.Media;
 using ImageVisionApp.Services;
 
 namespace ImageVisionApp.Views;
 
-internal enum FaceFrameColorMode { Common, KnownAndUnknown }
-
 internal sealed class FaceRecognitionAppearance {
-    private readonly Dictionary<Guid, Color> highlightColors = new();
+    private ImmutableDictionary<Guid, Color> highlightColors = ImmutableDictionary<Guid, Color>.Empty;
 
     public bool RecognitionEnabled { get; set; } = true;
     public bool RecognitionWithProfiles { get; set; } = true;
@@ -24,15 +23,26 @@ internal sealed class FaceRecognitionAppearance {
     public Color UnknownColor { get; set; } = Colors.Turquoise;
 
     // один профиль участвует в подсветке один раз и сохраняет свой цвет между кадрами
-    public bool AddHighlight(Guid id, Color color) => highlightColors.TryAdd(id, color);
+    public bool AddHighlight(Guid id, Color color) {
+        if (highlightColors.ContainsKey(id)) {
+            return false;
+        }
+        highlightColors = highlightColors.Add(id, color);
+        return true;
+    }
 
     // удаляем только связь с выбранной рамкой, база профилей остается у хранилища
-    public bool RemoveHighlight(Guid id) => highlightColors.Remove(id);
+    public bool RemoveHighlight(Guid id) {
+        var updated = highlightColors.Remove(id);
+        bool removed = !ReferenceEquals(updated, highlightColors);
+        highlightColors = updated;
+        return removed;
+    }
 
     // обновляем цвет существующей цели по ее ID
     public void SetHighlightColor(Guid id, Color color) {
         if (highlightColors.ContainsKey(id)) {
-            highlightColors[id] = color;
+            highlightColors = highlightColors.SetItem(id, color);
         }
     }
 
@@ -40,28 +50,8 @@ internal sealed class FaceRecognitionAppearance {
     public bool IsHighlighted(RecognizedFace face) => HighlightEnabled &&
         face.Match.Profile is { } profile && highlightColors.ContainsKey(profile.Id);
 
-    // у выбранной рамки приоритет подсветки, остальные видны только при обычной обработке
-    public Color? FrameColor(RecognizedFace face, FaceVideoResult result) {
-        if (HighlightEnabled && face.Match.Profile is { } match && highlightColors.TryGetValue(match.Id, out Color highlight)) {
-            return HighlightUsesProfileColors ? highlight : HighlightColor;
-        }
-        if (!RecognitionEnabled || RecognitionWithProfiles && !result.ShowLabels) {
-            return null;
-        }
-        if (!RecognitionWithProfiles || ColorMode == FaceFrameColorMode.Common) {
-            return CommonColor;
-        }
-        return face.Match.Profile is null ? UnknownColor : KnownColor;
-    }
-
-    // скрытая подпись не попадает ни на кадр, ни в его доступное имя
-    public string? Label(RecognizedFace face, FaceVideoResult result) {
-        if (!RecognitionEnabled || !RecognitionWithProfiles || !result.ShowLabels || result.EmptyCatalogue) {
-            return null;
-        }
-        if (face.Match.Profile is { } profile) {
-            return ShowProfileNames ? profile.Name : null;
-        }
-        return ShowUnknownLabels ? "Неизвестное лицо" : null;
-    }
+    // фиксируем параметры и ссылку на неизменяемую карту цветов для кадра или всего экспорта
+    public FaceAppearanceSnapshot Capture() => new(RecognitionEnabled, RecognitionWithProfiles, HighlightEnabled,
+        HighlightUsesProfileColors, HighlightColor, highlightColors, ShowProfileNames, ShowUnknownLabels,
+        ColorMode, CommonColor, KnownColor, UnknownColor);
 }
