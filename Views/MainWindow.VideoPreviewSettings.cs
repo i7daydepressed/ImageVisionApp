@@ -19,7 +19,7 @@ public partial class MainWindow {
 
     // запоминаем выбранные настройки окна только после явного применения
     private async void OpenMediaSettingsButton_OnClick(object? sender, RoutedEventArgs e) {
-        if (mediaSettingsOpen || DataContext is not MainViewModel { IsVideoOpen: true } viewModel) {
+        if (mediaSettingsOpen || DataContext is not MainViewModel viewModel || !viewModel.IsVideoOpen && !IsFacesCameraActive) {
             return;
         }
 

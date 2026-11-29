@@ -82,7 +82,7 @@ public partial class MainWindow {
 
     // управляет плеером с клавиатуры, сохраняя обычный ввод в текстовых полях
     private void VideoPlayback_OnKeyDown(object? sender, KeyEventArgs e) {
-        if (IsComparisonPageVisible || IsFacesDatabaseVisible || UsesFacesSectionKeys(e.Source) ||
+        if (IsComparisonPageVisible || IsFacesDatabaseVisible || IsFacesCameraActive || UsesFacesSectionKeys(e.Source) ||
             videoExportButton.Flyout?.IsOpen == true ||
             e.Key == Key.Space && (IsComparisonButtonInput(e.Source) || IsVideoExportButtonInput(e.Source) ||
                 IsFacesNavigationInput(e.Source)) ||

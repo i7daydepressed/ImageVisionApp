@@ -29,7 +29,7 @@ internal sealed partial class FaceRecognitionView {
 
     // фото сохраняется только из результата с ориентированной подложкой текущего документа
     private (Bitmap Bitmap, FaceVideoResult? Result)? ReadPhotoResult() {
-        if (!active || !ShowsResult || model?.CurrentDocument is not { Kind: MediaKind.Image } document ||
+        if (!active || CameraActive || !ShowsResult || model?.CurrentDocument is not { Kind: MediaKind.Image } document ||
             !ReferenceEquals(document, observedDocument) || orientedPhoto is not { } original) {
             return null;
         }
@@ -42,7 +42,7 @@ internal sealed partial class FaceRecognitionView {
 
     // видео сверяем с физическим курсором Prepared или со штампом фактически показанного Live
     private (Bitmap Bitmap, FaceVideoResult? Result)? ReadPausedVideoResult() {
-        if (!active || !ShowsResult || model?.ReadPausedFacesOriginal() is not { } original ||
+        if (!active || CameraActive || !ShowsResult || model?.ReadPausedFacesOriginal() is not { } original ||
             !ReferenceEquals(model.CurrentDocument, observedDocument)) {
             return null;
         }
@@ -68,7 +68,7 @@ internal sealed partial class FaceRecognitionView {
 
     // событие нужно и уже открытому меню выбора команды видеокадра
     private void RefreshSaveAvailability() {
-        savePhoto.IsVisible = active && ShowsResult && model?.CurrentDocument?.Kind == MediaKind.Image;
+        savePhoto.IsVisible = active && !CameraActive && ShowsResult && model?.CurrentDocument?.Kind == MediaKind.Image;
         savePhoto.IsEnabled = ReadPhotoResult() is not null;
         OutputChanged?.Invoke();
     }

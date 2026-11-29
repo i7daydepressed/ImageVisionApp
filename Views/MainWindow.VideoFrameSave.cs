@@ -35,7 +35,7 @@ public partial class MainWindow {
     }
 
     private bool CanRequestVideoFrameSave => !videoFrameSaveBusy && videoExportStop is null &&
-        videoDragDocument is null && !IsComparisonPageVisible && !IsFacesDatabaseVisible;
+        videoDragDocument is null && !IsComparisonPageVisible && !IsFacesDatabaseVisible && !IsFacesCameraActive;
 
     // доступность команды меню следует за готовностью растра выбранного вида
     private void UpdateVideoFrameSaveMenuItem() =>

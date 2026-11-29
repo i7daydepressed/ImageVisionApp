@@ -30,7 +30,7 @@ public partial class MainWindow {
 
     // фиксируем выбранный вид до диалогов и передаём фоновой задаче независимый снимок
     private async void ExportVideoButton_OnClick(object? sender, RoutedEventArgs e) {
-        if (videoExportStop is not null || videoFrameSaveBusy || IsComparisonPageVisible || IsFacesDatabaseVisible ||
+        if (videoExportStop is not null || videoFrameSaveBusy || IsComparisonPageVisible || IsFacesDatabaseVisible || IsFacesCameraActive ||
             DataContext is not MainViewModel { CurrentDocument: { Kind: MediaKind.Video, SourcePath: not null } document } viewModel) {
             return;
         }

@@ -28,11 +28,14 @@ public partial class MainViewModel {
     private FaceRecognitionMode? faceVideoMode;
     private MediaDocument? faceVideoDocument;
     private FaceVideoWork? faceVideoWork;
+    private FaceVideoWork? cameraFaceWork;
+    private FaceRecognitionMode? cameraFaceMode;
+    private long cameraPreviewReserve;
     private Task retiredFaceWork = Task.CompletedTask;
     private PresentedFaceVideo? presentedFaceVideo;
     internal FaceVideoWork? CurrentFaceVideoWork => faceVideoWork;
     internal bool IsFaceVideoPrepared => preparedSource is not null || preparedOpening is not null;
-    internal bool HasFaceVideoWork => faceVideoWork is not null || !retiredFaceWork.IsCompleted;
+    internal bool HasFaceVideoWork => faceVideoWork is not null || cameraFaceWork is not null || !retiredFaceWork.IsCompleted;
 
     // используем каталог только владельца этого видео и запрошенного конвейера
     internal FaceVideoWork? FindFaceExportOwner(MediaDocument document, FaceRecognitionMode mode) =>
@@ -64,8 +67,34 @@ public partial class MainViewModel {
         }
     }
 
+    // живой поток камеры использует тот же бюджет и передает ресурс файла только после выхода прежней работы
+    internal FaceVideoWork? SetCameraFaceMode(FaceRecognitionMode? mode, long previewReserve) {
+        int workers = Math.Min(1, PreviewSettings.FaceMaximumWorkers);
+        long limit = Math.Max(0, PreviewSettings.FaceBudgetBytes - previewReserve);
+        if (cameraFaceMode == mode && cameraPreviewReserve == previewReserve &&
+            (mode is null || cameraFaceWork is { } current && current.Limit == limit && current.Workers == workers)) {
+            return cameraFaceWork;
+        }
+        if (cameraFaceWork is { } previous) {
+            previous.Dispose();
+            retiredFaceWork = Task.WhenAll(retiredFaceWork, previous.Drained);
+        }
+        cameraFaceMode = mode;
+        cameraPreviewReserve = previewReserve;
+        cameraFaceWork = mode is { } selected ? new FaceVideoWork(faceVideoBudget, workers, limit, selected, retiredFaceWork) : null;
+        faceVideoBudget.ResetPeaks();
+        return cameraFaceWork;
+    }
+
     // счетчики готовы и при открытом диалоге настроек, без чтения внутренних сетевых буферов
-    internal FaceVideoLoad ReadFaceVideoLoad() => faceVideoBudget.Snapshot;
+    internal FaceVideoLoad ReadFaceVideoLoad() {
+        FaceVideoLoad current = faceVideoBudget.Snapshot;
+        return current with {
+            Bytes = current.Bytes + cameraPreviewReserve,
+            PeakBytes = current.PeakBytes + cameraPreviewReserve,
+            PresentationBytes = current.PresentationBytes + cameraPreviewReserve
+        };
+    }
 
     // закрытие ждет уже отмененные модели до их фактического освобождения
     internal Task DrainFaceVideoWorkAsync() => retiredFaceWork;

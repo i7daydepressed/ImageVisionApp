@@ -143,6 +143,7 @@ public partial class MainWindow : Window {
         }
 
         if (e.PropertyName == nameof(MainViewModel.CurrentDocument)) {
+            UpdateMediaSettingsAvailability();
             videoFrameSaveNotice.IsVisible = false;
             UpdateVideoFrameSaveButton();
             UpdateHistogramAvailability();

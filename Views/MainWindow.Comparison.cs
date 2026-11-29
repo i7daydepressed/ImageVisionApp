@@ -83,9 +83,14 @@ public partial class MainWindow {
     private void UpdateAnalysisSection() {
         (DataContext as MainViewModel)?.SetVideoAnalysisVisible(IsAnalysisMethodsVisible);
         if (videoPlaybackHost is not null) {
-            videoPlaybackHost.IsVisible = !IsComparisonPageVisible && !IsFacesDatabaseVisible;
+            videoPlaybackHost.IsVisible = !IsComparisonPageVisible && !IsFacesDatabaseVisible && !IsFacesCameraActive;
         }
+        UpdateMediaSettingsAvailability();
     }
+
+    // настройки общих ресурсов доступны и при одном живом источнике
+    private void UpdateMediaSettingsAvailability() =>
+        mediaSettingsButton.IsVisible = IsFacesCameraActive || DataContext is MainViewModel { IsVideoOpen: true };
 
     // держим сетку отдельной от документа и оставляем место статусу выбора файлов
     private Control CreateComparisonView(Button back) {

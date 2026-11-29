@@ -49,7 +49,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     public bool ShowsResult => tabs.SelectedIndex == 1;
     public bool HasWork => !photoDecode.IsCompleted || !photoRecognition.IsCompleted || !profileOptionsRead.IsCompleted ||
-        liveJobs.Exists(task => !task.IsCompleted) || model?.HasFaceVideoWork == true;
+        HasCameraWork || liveJobs.Exists(task => !task.IsCompleted) || model?.HasFaceVideoWork == true;
 
     // располагаем исходный кадр, распознавание и вход в базу как соседние части одной вкладки
     public FaceRecognitionView(Button openDatabase) {
@@ -60,12 +60,16 @@ internal sealed partial class FaceRecognitionView : UserControl {
         resultPane = CreatePreviewPane(new Grid { Children = { preview, unprocessed } });
         inputPane.PointerPressed += (_, _) => inputPane.Focus();
         resultPane.PointerPressed += (_, _) => resultPane.Focus();
-        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { tabs } };
-        Grid.SetColumn(openDatabase, 1);
+        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { tabs } };
+        Grid.SetColumn(cameraAction, 1);
+        header.Children.Add(cameraAction);
+        Grid.SetColumn(openDatabase, 2);
         header.Children.Add(openDatabase);
+        cameraAction.Click += (_, _) => ToggleCamera();
+        cameraClock.Tick += (_, _) => ReadCameraTick();
         Grid previews = new() { Children = { inputPane, resultPane } };
         Grid layout = new() { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 8,
-            Children = { header } };
+            Children = { new StackPanel { Spacing = 4, Children = { header, cameraNotice } } } };
         Grid.SetRow(previews, 1);
         layout.Children.Add(previews);
         Grid feedback = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8,
@@ -133,6 +137,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             return;
         }
         active = false;
+        EndCamera();
         if (model is not null) {
             model.PropertyChanged -= OnMediaChanged;
         }
@@ -150,7 +155,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     public async Task StopAsync() {
         closing = true;
         Deactivate();
-        await Task.WhenAll(Task.WhenAll(liveJobs), photoDecode, photoRecognition, profileOptionsRead);
+        await Task.WhenAll(Task.WhenAll(liveJobs), photoDecode, photoRecognition, profileOptionsRead, cameraRetirement);
         if (model is not null) {
             await model.DrainFaceVideoWorkAsync();
         }
@@ -160,6 +165,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private void OnMediaChanged(object? sender, PropertyChangedEventArgs args) {
         if (!ReferenceEquals(observedDocument, model?.CurrentDocument)) {
             observedDocument = model?.CurrentDocument;
+            EndCamera();
             ClearResult();
             ClearPhotoInput();
         }
@@ -179,6 +185,9 @@ internal sealed partial class FaceRecognitionView : UserControl {
                 }
                 break;
             case nameof(MainViewModel.CurrentFaceVideoWork):
+                if (CameraActive) {
+                    SyncCameraWork();
+                }
                 UpdateVideoOwner();
                 break;
             case nameof(MainViewModel.PlaybackStatus):
@@ -194,16 +203,17 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // общий bitmap остается у медиаконтейнера, его ревизия обновляет отображение
     private void UpdateInput() {
-        input.Source = model?.CurrentDocument?.Kind switch {
+        input.Source = CameraActive ? cameraBitmap : model?.CurrentDocument?.Kind switch {
             MediaKind.Image => orientedPhoto ?? model.OriginalImage,
             MediaKind.Video => model.VideoPreviewFrame,
             _ => null
         };
-        input.SetValue(VideoPreviewImage.RevisionProperty, model?.VideoPreviewRevision ?? 0);
-        unprocessed.Source = ShowsResult && InferenceMode is null ? input.Source : null;
-        unprocessed.SetValue(VideoPreviewImage.RevisionProperty, model?.VideoPreviewRevision ?? 0);
+        int revision = CameraActive ? cameraRevision : model?.VideoPreviewRevision ?? 0;
+        input.SetValue(VideoPreviewImage.RevisionProperty, revision);
+        unprocessed.Source = ShowsResult && !preview.IsVisible ? input.Source : null;
+        unprocessed.SetValue(VideoPreviewImage.RevisionProperty, revision);
         inputEmpty.IsVisible = input.Source is null;
-        inputEmpty.Text = model?.CurrentDocument?.Kind == MediaKind.Video
+        inputEmpty.Text = CameraActive ? "Ожидаем кадр камеры…" : model?.CurrentDocument?.Kind == MediaKind.Video
             ? model.VideoEditorSourceNotice ?? "Ожидаем видеокадр" : "Откройте фото или видео";
         RefreshSaveAvailability();
     }
@@ -212,7 +222,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private void UpdateVisiblePane() {
         inputPane.IsVisible = !ShowsResult;
         resultPane.IsVisible = ShowsResult;
-        preview.IsVisible = InferenceMode is not null;
+        preview.IsVisible = InferenceMode is not null && (!CameraActive || !previewHasNoResult);
         unprocessed.IsVisible = !preview.IsVisible;
         status.IsVisible = ShowsResult && !string.IsNullOrEmpty(status.Text);
         highlightStatus.IsVisible = ShowsResult && !string.IsNullOrEmpty(highlightStatus.Text);
@@ -235,6 +245,10 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private void RefreshRecognition() {
         liveJobs.RemoveAll(task => task.IsCompleted);
         if (!active || model is not { } media) {
+            return;
+        }
+        if (CameraActive) {
+            SyncCameraWork();
             return;
         }
         RefreshPhotoInput(media);
@@ -303,7 +317,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // общий подготовитель выдает immutable bitmap и метаданные одного физического кадра
     private bool PresentPrepared() {
-        if (!active || !ShowsResult || InferenceMode is null) {
+        if (!active || CameraActive || !ShowsResult || InferenceMode is null) {
             return false;
         }
         if (model?.PreparedFaceVideo is not { } prepared) {
@@ -358,7 +372,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
 
     // живой результат отстает только в пределах текущей команды и текущего каталога
     private bool IsCurrent(FaceVideoPreview frame, FaceVideoWork worker, CancellationToken token) =>
-        active && ShowsResult && InferenceMode is not null && !token.IsCancellationRequested &&
+        active && !CameraActive && ShowsResult && InferenceMode is not null && !token.IsCancellationRequested &&
         ReferenceEquals(worker, model?.CurrentFaceVideoWork) && model?.PreparedFaceVideo is null &&
         model?.ReadFaceVideoPreview() is { } current && frame.SameRun(current) &&
         (current.IsPlaying || frame.SameFrame(current));
@@ -395,8 +409,12 @@ internal sealed partial class FaceRecognitionView : UserControl {
     }
 
     // параметры действуют только для активного результата, вход и база не занимают моделей
-    private void SyncVideoMode() =>
-        model?.SetFaceVideoMode(active && ShowsResult ? InferenceMode : null);
+    private void SyncVideoMode() {
+        model?.SetFaceVideoMode(active && ShowsResult && !CameraActive ? InferenceMode : null);
+        if (CameraActive) {
+            SyncCameraWork();
+        }
+    }
 
     // при отзыве владельца сразу снимаем метаданные и заимствованный кадр
     private void UpdateVideoOwner() {

@@ -3,7 +3,6 @@ using System.Threading.Tasks;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
@@ -20,6 +19,8 @@ public partial class MainWindow {
     private bool facesClosePending;
     private bool IsFacesPageVisible => facesPage is not null && ReferenceEquals(pageHost.Content, facesPage);
     private bool IsFacesDatabaseVisible => IsFacesPageVisible && facesPage!.ShowsDatabase;
+    private bool IsFacesCameraActive => IsFacesPageVisible && facesPage!.Recognition.CameraActive;
+    private readonly Button mediaSettingsButton = new() { Content = "⚙", IsVisible = false };
 
     private readonly ToggleButton informationPageButton = new ToggleButton {
         Content = "Информация",
@@ -54,6 +55,7 @@ public partial class MainWindow {
         facesPage.SectionChanged += UpdateFacesSection;
         facesPage.Recognition.SavePhotoRequested += SaveFacesPhoto;
         facesPage.Recognition.OutputChanged += UpdateVideoFrameSaveButton;
+        facesPage.Recognition.CameraChanged += UpdateFacesSection;
 
         informationPageButton.Click += async (_, _) => await NavigateMainPageAsync(simplePage);
         editingPageButton.Click += async (_, _) => await NavigateMainPageAsync(editingPage);
@@ -76,12 +78,10 @@ public partial class MainWindow {
         navigation.Children.Add(analysisPageButton);
         navigation.Children.Add(videoForegroundPageButton);
         navigation.Children.Add(facesPageButton);
-        Button settings = new() { Content = "⚙" };
-        AutomationProperties.SetName(settings, "Настройки медиаконтейнера");
-        ToolTip.SetTip(settings, "Настройки медиаконтейнера");
-        settings.Bind(IsVisibleProperty, new Binding(nameof(MainViewModel.IsVideoOpen)));
-        settings.Click += OpenMediaSettingsButton_OnClick;
-        Border settingsHost = new() { Child = settings };
+        AutomationProperties.SetName(mediaSettingsButton, "Настройки медиаконтейнера");
+        ToolTip.SetTip(mediaSettingsButton, "Настройки медиаконтейнера");
+        mediaSettingsButton.Click += OpenMediaSettingsButton_OnClick;
+        Border settingsHost = new() { Child = mediaSettingsButton };
         navigation.Children.Add(settingsHost);
         return navigation;
     }
