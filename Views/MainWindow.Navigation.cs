@@ -56,6 +56,7 @@ public partial class MainWindow {
         facesPage.Recognition.SavePhotoRequested += SaveFacesPhoto;
         facesPage.Recognition.OutputChanged += UpdateVideoFrameSaveButton;
         facesPage.Recognition.CameraChanged += UpdateFacesSection;
+        facesPage.Recognition.CameraPhotoRequested += SaveCameraPhoto;
 
         informationPageButton.Click += async (_, _) => await NavigateMainPageAsync(simplePage);
         editingPageButton.Click += async (_, _) => await NavigateMainPageAsync(editingPage);

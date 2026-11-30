@@ -12,7 +12,8 @@ namespace ImageVisionApp.Services;
 
 internal sealed class FaceProfileStore {
     private const int LegacySchemaVersion = 1;
-    private const int SchemaVersion = 2;
+    private const int NumberedSchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private const int EmbeddingLength = 128;
     private const double NormTolerance = 1e-6;
     private const int LockExclusive = 2;
@@ -222,8 +223,8 @@ internal sealed class FaceProfileStore {
                 }
                 document = number switch {
                     LegacySchemaVersion => ReadLegacy(root),
-                    SchemaVersion => root.Deserialize<ProfileDocument>(JsonOptions)
-                        ?? throw new InvalidDataException("В файле базы профилей отсутствуют данные."),
+                    NumberedSchemaVersion => ReadNumberedDocument(root) with { Version = SchemaVersion },
+                    SchemaVersion => ReadNumberedDocument(root),
                     _ => throw new InvalidDataException($"Неподдерживаемая версия схемы базы лиц: {number}.")
                 };
             }
@@ -234,6 +235,11 @@ internal sealed class FaceProfileStore {
             return document;
         }
     }
+
+    // читаем нумерованные образцы с необязательным источником фото
+    private static ProfileDocument ReadNumberedDocument(JsonElement root) =>
+        root.Deserialize<ProfileDocument>(JsonOptions) ??
+        throw new InvalidDataException("В файле базы профилей отсутствуют данные.");
 
     // назначаем старым векторам номера только в памяти, без записи во время чтения
     private static ProfileDocument ReadLegacy(JsonElement root) {
@@ -310,6 +316,10 @@ internal sealed class FaceProfileStore {
                     sample.Name != NormalizeSampleName(sample.Name)) {
                     throw new InvalidDataException($"У профиля {profile.Id} есть неверный номер, имя или вектор образца.");
                 }
+                if (sample.SourcePhoto is { } source &&
+                    (!FaceSamplePhoto.IsAbsoluteLocalPath(source.Path) || !source.HasValidBounds())) {
+                    throw new InvalidDataException($"У профиля {profile.Id} неверный путь или рамка исходного фото.");
+                }
                 previous = sample.Number;
             }
             if (profile.NextSampleNumber <= previous) {
@@ -324,7 +334,7 @@ internal sealed class FaceProfileStore {
         }
     }
 
-    // проверяем версию и копируем только признаки и нормализованное имя
+    // копируем признаки и имя, вместе с ними проверяем метаданные локального фото
     private static List<SampleRecord> CopySamples(IEnumerable<FaceSampleInput> samples) {
         ArgumentNullException.ThrowIfNull(samples);
         var owned = new List<SampleRecord>();
@@ -336,7 +346,10 @@ internal sealed class FaceProfileStore {
             if (!IsValidVector(vector)) {
                 throw new ArgumentException("Образец должен содержать 128 конечных чисел с нормой 1.", nameof(samples));
             }
-            owned.Add(new SampleRecord(0, vector, NormalizeSampleName(sample.Name)));
+            if (sample.SourcePhoto is { } source && (!FaceSamplePhoto.CanOpenPath(source.Path) || !source.HasValidBounds())) {
+                throw new ArgumentException("Для исходного фото нужен абсолютный локальный путь и корректная рамка.", nameof(samples));
+            }
+            owned.Add(new SampleRecord(0, vector, NormalizeSampleName(sample.Name), sample.SourcePhoto));
         }
         if (owned.Count == 0) {
             throw new ArgumentException("Профилю нужен хотя бы один образец.", nameof(samples));
@@ -398,7 +411,7 @@ internal sealed class FaceProfileStore {
 
     // передаем вызывающему проверенные значения без доступа к изменению записи
     private static FaceProfile ToSnapshot(ProfileRecord profile) => new(profile.Id, profile.Name,
-        profile.Samples.Select(sample => new FaceProfileSample(sample.Number, sample.Name, sample.Values)),
+        profile.Samples.Select(sample => new FaceProfileSample(sample.Number, sample.Name, sample.Values, sample.SourcePhoto)),
         profile.Avatar is { } avatar ? new FaceProfileAvatarPattern(avatar.Bits, avatar.PaletteIndex) : null);
 
     // проверяем эксклюзивную блокировку на том же дескрипторе macOS
@@ -409,7 +422,8 @@ internal sealed class FaceProfileStore {
     private sealed record ProfileRecord(Guid Id, string Name, long NextSampleNumber, List<SampleRecord> Samples,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AvatarRecord? Avatar);
     private sealed record SampleRecord(long Number, float[] Values,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FaceSamplePhoto? SourcePhoto = null);
     private sealed record AvatarRecord([property: JsonRequired] uint Bits, [property: JsonRequired] int PaletteIndex);
     private sealed record LegacyDocument(int Version, string PipelineVersion, List<LegacyProfile> Profiles);
     private sealed record LegacyProfile(Guid Id, string Name, List<float[]> Samples);

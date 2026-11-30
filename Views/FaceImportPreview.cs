@@ -20,6 +20,7 @@ internal sealed class FaceImportPreview : Control {
     private static readonly IPen FacePen = new Pen(Brushes.Gold, 2);
     private static readonly IPen SelectedPen = new Pen(Brushes.DeepSkyBlue, 3);
     private FaceImportItem? photo;
+    private FaceSamplePhoto? savedPhoto;
     private Bitmap? bitmap;
 
     public event Action<int>? FaceChosen;
@@ -38,10 +39,26 @@ internal sealed class FaceImportPreview : Control {
         InvalidateVisual();
     }
 
+    // принимаем готовый bitmap сохраненного образца и освобождаем предыдущий
+    public void ShowSavedPhoto(Bitmap? next, FaceSamplePhoto? source) {
+        bitmap?.Dispose();
+        bitmap = next;
+        savedPhoto = source;
+        photo = null;
+        InvalidateVisual();
+    }
+
     // используем одну область вписанного фото для изображения, рамок и номеров
     public override void Render(DrawingContext context) {
         base.Render(context);
-        if (bitmap is null || photo?.Detection is not { } detection) {
+        if (bitmap is null) {
+            return;
+        }
+        if (photo is null) {
+            RenderSavedPhoto(context, bitmap);
+            return;
+        }
+        if (photo.Detection is not { } detection) {
             return;
         }
         Rect image = Fit(Bounds.Size, detection.Source);
@@ -61,6 +78,20 @@ internal sealed class FaceImportPreview : Control {
                 context.FillRectangle(selected ? Brushes.DeepSkyBlue : Brushes.Gold,
                     new Rect(origin, new Size(label.Width + 10, label.Height + 4)));
                 context.DrawText(label, origin + new Vector(5, 2));
+            }
+        }
+    }
+
+    // наносим только рамку выбранной области из исходных координат сохраненного фото
+    private void RenderSavedPhoto(DrawingContext context, Bitmap source) {
+        Rect image = Fit(Bounds.Size, source.PixelSize.Width, source.PixelSize.Height);
+        if (image.Width <= 0 || image.Height <= 0) {
+            return;
+        }
+        context.DrawImage(source, new Rect(source.Size), image);
+        if (savedPhoto is { } selected) {
+            using (context.PushClip(image)) {
+                context.DrawRectangle(null, SelectedPen, MapBounds(image, selected.Width, selected.Height, selected.Bounds));
             }
         }
     }

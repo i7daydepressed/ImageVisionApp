@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -6,12 +8,16 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using ImageVisionApp.Models;
 using ImageVisionApp.Services;
+using ImageVisionApp.ViewModels;
+using OpenCvSharp;
 
 namespace ImageVisionApp.Views;
 
 internal sealed partial class FaceRecognitionView {
     private readonly Button cameraAction = new() { Content = "Включить камеру" };
+    private readonly Button cameraSaveFrame = new() { Content = "Сохранить кадр", IsVisible = false, IsEnabled = false };
     private readonly TextBlock cameraNotice = new() { TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly DispatcherTimer cameraClock = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private FaceCameraSession? cameraSession;
@@ -20,11 +26,15 @@ internal sealed partial class FaceRecognitionView {
     private int cameraRevision;
     private Task cameraRecognition = Task.CompletedTask;
     private Task cameraRetirement = Task.CompletedTask;
+    private Task cameraFrameSave = Task.CompletedTask;
+    private CancellationTokenSource? cameraSaveStop;
 
     internal Func<long, FaceCameraSession> CameraSessionFactory { get; set; } = FaceCameraSession.Start;
     public event Action? CameraChanged;
+    public event Action? CameraPhotoRequested;
     public bool CameraActive => cameraSession is not null;
-    private bool HasCameraWork => CameraActive || !cameraRecognition.IsCompleted || !cameraRetirement.IsCompleted;
+    private bool HasCameraWork => CameraActive || !cameraRecognition.IsCompleted || !cameraRetirement.IsCompleted ||
+        !cameraFrameSave.IsCompleted;
 
     // камера открывается только после команды, файловый плеер остается на подтвержденной паузе
     private void ToggleCamera() {
@@ -32,7 +42,7 @@ internal sealed partial class FaceRecognitionView {
             EndCamera();
             return;
         }
-        if (!active || closing || model is not { } media || !cameraRetirement.IsCompleted) {
+        if (!active || closing || model is not { } media || !cameraRetirement.IsCompleted || cameraSaveStop is not null) {
             return;
         }
         media.PauseVideoPlayback(forAnalysis: true);
@@ -77,9 +87,80 @@ internal sealed partial class FaceRecognitionView {
     private async Task FinishCameraStopAsync(Task retirement, string? notice) {
         await retirement;
         if (ReferenceEquals(cameraRetirement, retirement)) {
-            cameraAction.IsEnabled = !closing;
+            cameraAction.IsEnabled = !closing && cameraSaveStop is null;
             SetCameraNotice(notice ?? "");
         }
+    }
+
+    // выбираем исходную подложку вкладки, которую пользователь сейчас видит
+    private Bitmap? VisibleCameraFrame {
+        get {
+            if (cameraSession is not { Completion.IsCompleted: false }) {
+                return null;
+            }
+            if (!ShowsResult) {
+                return input.Source as Bitmap;
+            }
+            return preview.IsVisible ? preview.CurrentBitmap : unprocessed.Source as Bitmap;
+        }
+    }
+
+    // кнопка ждет первый кадр и доступна только для текущей камеры
+    private void UpdateCameraSaveAvailability() {
+        cameraSaveFrame.IsVisible = CameraActive;
+        cameraSaveFrame.IsEnabled = cameraSaveStop is null && VisibleCameraFrame is not null;
+    }
+
+    // повторный щелчок не заменяет задачу, которую ждет закрытие окна
+    internal Task SaveCameraFrameAsync(Func<byte[], CancellationToken, Task> publish) {
+        if (cameraSaveStop is null && VisibleCameraFrame is { } bitmap && model is { } media) {
+            cameraFrameSave = CaptureCameraFrameAsync(bitmap, media, publish);
+        }
+        return cameraFrameSave;
+    }
+
+    // копируем подложку до очистки камеры и передаем PNG после освобождения захвата
+    private async Task CaptureCameraFrameAsync(Bitmap bitmap, MainViewModel media, Func<byte[], CancellationToken, Task> publish) {
+        MediaDocument? document = media.CurrentDocument;
+        using CancellationTokenSource stop = new();
+        cameraSaveStop = stop;
+        UpdateCameraSaveAvailability();
+        try {
+            using VideoEditorFrame frame = VideoEditorFrame.Capture(bitmap);
+            EndCamera();
+            await cameraRetirement;
+            if (!IsCurrent()) {
+                return;
+            }
+            byte[] png = await Task.Run(() => EncodeCameraFrame(frame), stop.Token);
+            if (IsCurrent()) {
+                await publish(png, stop.Token);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+        }
+        catch (Exception error) {
+            if (IsCurrent()) {
+                media.ShowError($"Не удалось сохранить кадр камеры. {error.Message}");
+            }
+        }
+        finally {
+            cameraSaveStop = null;
+            cameraAction.IsEnabled = !closing && cameraRetirement.IsCompleted;
+            UpdateCameraSaveAvailability();
+        }
+
+        bool IsCurrent() => active && !closing && !stop.IsCancellationRequested &&
+            ReferenceEquals(model, media) && ReferenceEquals(media.CurrentDocument, document);
+    }
+
+    // кодируем скопированные пиксели в PNG без рамок и временного файла
+    private static byte[] EncodeCameraFrame(VideoEditorFrame frame) {
+        using Mat pixels = frame.BorrowBgra();
+        if (!Cv2.ImEncode(".png", pixels, out byte[] png) || png.Length == 0) {
+            throw new InvalidDataException("Не удалось подготовить PNG.");
+        }
+        return png;
     }
 
     // таймер забирает только последнее значение, кадры не ставятся в очередь интерфейса

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -8,6 +9,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ImageVisionApp.Models;
 using ImageVisionApp.Services;
 using ImageVisionApp.ViewModels;
@@ -91,8 +93,42 @@ public partial class MainWindow {
         }
     }
 
+    // резервируем замену с первого клика, пока камера закрывается и готовятся пиксели
+    private async void SaveCameraPhoto() {
+        if (openingMedia || mediaWindowClosed || !IsFacesCameraActive ||
+            facesPage is not { } faces || DataContext is not MainViewModel viewModel) {
+            return;
+        }
+
+        MediaDocument? document = viewModel.CurrentDocument;
+        openingMedia = true;
+        try {
+            await faces.Recognition.SaveCameraFrameAsync(CommitAsync);
+        }
+        finally {
+            openingMedia = false;
+        }
+
+        // спрашиваем о замене только после освобождения захвата и записи PNG в память
+        async Task CommitAsync(byte[] png, CancellationToken token) {
+            if (!IsCurrent(token) || document is not null && !await ConfirmReplaceDocumentAsync(token, "Заменить")) {
+                return;
+            }
+            if (IsCurrent(token)) {
+                viewModel.LoadImage(png, "Кадр с камеры.png");
+            }
+        }
+
+        bool IsCurrent(CancellationToken token) => !mediaWindowClosed && !token.IsCancellationRequested &&
+            ReferenceEquals(DataContext, viewModel) && ReferenceEquals(viewModel.CurrentDocument, document);
+    }
+
     // предупреждаем о сбросе перед заменой файла и возвращаем явное согласие
-    private Task<bool> ConfirmReplaceDocumentAsync() {
+    private async Task<bool> ConfirmReplaceDocumentAsync(CancellationToken token = default,
+        string acceptCaption = "Открыть файл") {
+        if (token.IsCancellationRequested) {
+            return false;
+        }
         Window confirmation = new() {
             Title = "Заменить открытый файл?",
             Width = 440,
@@ -102,7 +138,7 @@ public partial class MainWindow {
         };
         Button cancel = new() { Content = "Отмена", IsCancel = true };
         cancel.Click += (_, _) => confirmation.Close(false);
-        Button open = new() { Content = "Открыть файл" };
+        Button open = new() { Content = acceptCaption };
         open.Click += (_, _) => confirmation.Close(true);
         confirmation.Content = new StackPanel {
             Margin = new Thickness(16),
@@ -120,7 +156,13 @@ public partial class MainWindow {
                 }
             }
         };
-        return confirmation.ShowDialog<bool>(this);
+        Task<bool> result = confirmation.ShowDialog<bool>(this);
+        using CancellationTokenRegistration registration = token.Register(() => Dispatcher.UIThread.Post(() => {
+            if (!result.IsCompleted) {
+                confirmation.Close(false);
+            }
+        }));
+        return await result;
     }
     // </IFilePickerService, реализацию FilePickerService>
 

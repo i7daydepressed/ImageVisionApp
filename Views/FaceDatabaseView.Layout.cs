@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ImageVisionApp.Models;
@@ -10,6 +11,8 @@ using ImageVisionApp.Services;
 namespace ImageVisionApp.Views;
 
 internal sealed partial class FaceDatabaseView {
+    private readonly RowDefinition profileFeedbackRow = new(GridLength.Auto);
+
     // размещаем список профилей и рабочую область в двух колонках с независимыми списками
     private Grid CreateDatabaseLayout() {
         TextBlock title = new() { Text = "Профили", FontSize = 18, FontWeight = FontWeight.SemiBold };
@@ -56,8 +59,10 @@ internal sealed partial class FaceDatabaseView {
         savedSampleControls.SelectionChanged += (_, args) => {
             if (ReferenceEquals(args.Source, savedSampleControls)) {
                 ShowComparison();
+                UpdateSavedPhotoPreview();
             }
         };
+        toSave.MinHeight = 40;
         StackPanel actions = new() { Spacing = 4, Children = {
             new WrapPanel { ItemSpacing = 8, LineSpacing = 4, Children = { add, save, cancel } }, toSave
         }};
@@ -65,7 +70,9 @@ internal sealed partial class FaceDatabaseView {
             Content = status,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
         }};
-        Grid editor = new() { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"), RowSpacing = 8 };
+        feedback.Bind(IsVisibleProperty, new Binding(nameof(IsVisible)) { Source = status });
+        Grid editor = new() { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), RowSpacing = 8 };
+        editor.RowDefinitions.Add(profileFeedbackRow);
         editor.Children.Add(header);
         Grid.SetRow(nameRow, 1);
         editor.Children.Add(nameRow);
@@ -80,28 +87,57 @@ internal sealed partial class FaceDatabaseView {
         return editor;
     }
 
-    // отдаем двум областям собственную прокрутку и оставляем четыре колонки чисел
+    // оставляем один список образцов, справа меняем только представление выбранного номера
     private Grid CreateSavedSampleArea() {
-        TextBlock sampleTitle = new() { Text = "Образцы", FontSize = 16, FontWeight = FontWeight.SemiBold };
         ScrollViewer.SetHorizontalScrollBarVisibility(savedSamples, ScrollBarVisibility.Disabled);
         vectorScroll.Content = vectorValues;
+        Grid vectors = new() { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 6,
+            Children = { vectorTitle } };
+        Grid.SetRow(vectorScroll, 1);
+        vectors.Children.Add(vectorScroll);
 
-        Grid area = new() { ColumnDefinitions = new ColumnDefinitions("145,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"), RowSpacing = 6, ColumnSpacing = 12 };
-        area.Children.Add(sampleTitle);
+        Border photo = CreateSavedPhotoArea();
+        photo.IsVisible = false;
+        TabStrip details = new() {
+            Items = {
+                new TabStripItem { Content = "Вектор", FontSize = 16 },
+                new TabStripItem { Content = "Фото по пути", FontSize = 16 }
+            },
+            SelectedIndex = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        sampleDetailsTabs = details;
+        details.SelectionChanged += (_, args) => {
+            if (ReferenceEquals(args.Source, details)) {
+                photo.IsVisible = details.SelectedIndex == 1;
+                vectors.IsVisible = !photo.IsVisible;
+                UpdateSavedPhotoPreview();
+            }
+        };
+
+        savedPhotoLocation = CreateSavedPhotoLocation();
+        Grid list = new() { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 6,
+            Children = { savedSamples } };
+        Grid.SetRow(savedPhotoLocation, 1);
+        list.Children.Add(savedPhotoLocation);
+
         StackPanel actions = new() { Orientation = Orientation.Horizontal, Spacing = 8,
-            Children = { renameSavedSample, removeSavedSample } };
-        Grid.SetRow(actions, 1);
-        Grid.SetColumnSpan(actions, 2);
-        area.Children.Add(actions);
-        Grid.SetRow(savedSamples, 2);
-        area.Children.Add(savedSamples);
-        Grid.SetColumn(vectorTitle, 1);
-        area.Children.Add(vectorTitle);
-        Grid.SetRow(vectorScroll, 2);
-        Grid.SetColumn(vectorScroll, 1);
-        area.Children.Add(vectorScroll);
-        Grid.SetRow(lastSampleHint, 3);
+            VerticalAlignment = VerticalAlignment.Center, Children = { renameSavedSample, removeSavedSample } };
+        Grid toolbar = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12,
+            Children = { actions } };
+        Grid.SetColumn(details, 1);
+        toolbar.Children.Add(details);
+        Grid area = new() { ColumnDefinitions = new ColumnDefinitions("205,*"),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 6, ColumnSpacing = 12,
+            Children = { toolbar } };
+        Grid.SetColumnSpan(toolbar, 2);
+        Grid.SetRow(list, 1);
+        area.Children.Add(list);
+        Grid detailsContent = new() { Children = { vectors, photo } };
+        Grid.SetRow(detailsContent, 1);
+        Grid.SetColumn(detailsContent, 1);
+        area.Children.Add(detailsContent);
+        Grid.SetRow(lastSampleHint, 2);
         Grid.SetColumnSpan(lastSampleHint, 2);
         area.Children.Add(lastSampleHint);
         return area;
@@ -109,12 +145,13 @@ internal sealed partial class FaceDatabaseView {
 
     // разделяем прокручиваемые файлы и поле фото, номер лица доступен с клавиатуры
     private Grid CreateImportArea() {
-        Grid files = new() { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 8 };
+        Grid files = new() { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 8, ClipToBounds = true };
         files.Children.Add(photos);
         Grid.SetRow(removePhoto, 1);
         files.Children.Add(removePhoto);
 
-        Grid image = new() { RowDefinitions = new RowDefinitions("*,Auto,Auto"), RowSpacing = 6 };
+        // сохраняем места под номер и имя, даже когда у текущего файла их еще нет
+        Grid image = new() { RowDefinitions = new RowDefinitions("*,36,36"), RowSpacing = 6, ClipToBounds = true };
         image.Children.Add(new Border {
             Background = new SolidColorBrush(Color.Parse("#242424")), CornerRadius = new CornerRadius(4),
             ClipToBounds = true, Child = new Grid { Children = { preview, photoHint } }
@@ -139,10 +176,14 @@ internal sealed partial class FaceDatabaseView {
     };
 
     // собираем содержимое до привязки к строке, чтобы у текста был один логический родитель
-    private static ListBoxItem CreateRow(string title, string description, object tag, Control? leading = null) {
+    private static ListBoxItem CreateRow(string title, string description, object tag, Control? leading = null,
+        bool compact = false) {
+        TextWrapping wrapping = compact ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        TextTrimming trimming = compact ? TextTrimming.CharacterEllipsis : TextTrimming.None;
+        int lines = compact ? 1 : 0;
         StackPanel labels = new() { Spacing = 3, Children = {
-            new TextBlock { Text = title, FontSize = 16, TextWrapping = TextWrapping.Wrap },
-            new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap }
+            new TextBlock { Text = title, FontSize = 16, TextWrapping = wrapping, TextTrimming = trimming, MaxLines = lines },
+            new TextBlock { Text = description, TextWrapping = wrapping, TextTrimming = trimming, MaxLines = lines }
         }};
         Control content = labels;
         if (leading is not null) {
@@ -154,6 +195,10 @@ internal sealed partial class FaceDatabaseView {
         }
         ListBoxItem row = new() { Tag = tag, Content = content };
         AutomationProperties.SetName(row, $"{title}, {description}");
+        if (compact) {
+            ToolTip.SetTip(row, new TextBlock { Text = $"{title}\n{description}",
+                MaxWidth = 420, TextWrapping = TextWrapping.Wrap });
+        }
         return row;
     }
 

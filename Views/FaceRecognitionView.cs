@@ -60,12 +60,15 @@ internal sealed partial class FaceRecognitionView : UserControl {
         resultPane = CreatePreviewPane(new Grid { Children = { preview, unprocessed } });
         inputPane.PointerPressed += (_, _) => inputPane.Focus();
         resultPane.PointerPressed += (_, _) => resultPane.Focus();
-        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8, Children = { tabs } };
+        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 8, Children = { tabs } };
         Grid.SetColumn(cameraAction, 1);
         header.Children.Add(cameraAction);
-        Grid.SetColumn(openDatabase, 2);
+        Grid.SetColumn(cameraSaveFrame, 2);
+        header.Children.Add(cameraSaveFrame);
+        Grid.SetColumn(openDatabase, 3);
         header.Children.Add(openDatabase);
         cameraAction.Click += (_, _) => ToggleCamera();
+        cameraSaveFrame.Click += (_, _) => CameraPhotoRequested?.Invoke();
         cameraClock.Tick += (_, _) => ReadCameraTick();
         Grid previews = new() { Children = { inputPane, resultPane } };
         Grid layout = new() { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 8,
@@ -137,6 +140,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
             return;
         }
         active = false;
+        cameraSaveStop?.Cancel();
         EndCamera();
         if (model is not null) {
             model.PropertyChanged -= OnMediaChanged;
@@ -155,7 +159,8 @@ internal sealed partial class FaceRecognitionView : UserControl {
     public async Task StopAsync() {
         closing = true;
         Deactivate();
-        await Task.WhenAll(Task.WhenAll(liveJobs), photoDecode, photoRecognition, profileOptionsRead, cameraRetirement);
+        await Task.WhenAll(Task.WhenAll(liveJobs), photoDecode, photoRecognition, profileOptionsRead,
+            cameraRetirement, cameraFrameSave);
         if (model is not null) {
             await model.DrainFaceVideoWorkAsync();
         }
@@ -165,6 +170,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
     private void OnMediaChanged(object? sender, PropertyChangedEventArgs args) {
         if (!ReferenceEquals(observedDocument, model?.CurrentDocument)) {
             observedDocument = model?.CurrentDocument;
+            cameraSaveStop?.Cancel();
             EndCamera();
             ClearResult();
             ClearPhotoInput();
@@ -215,6 +221,7 @@ internal sealed partial class FaceRecognitionView : UserControl {
         inputEmpty.IsVisible = input.Source is null;
         inputEmpty.Text = CameraActive ? "Ожидаем кадр камеры…" : model?.CurrentDocument?.Kind == MediaKind.Video
             ? model.VideoEditorSourceNotice ?? "Ожидаем видеокадр" : "Откройте фото или видео";
+        UpdateCameraSaveAvailability();
         RefreshSaveAvailability();
     }
 

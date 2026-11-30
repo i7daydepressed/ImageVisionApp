@@ -84,7 +84,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
         (draft is null && SelectedProfile is { } profile && name.Text != profile.Name);
     private bool LeaveBlocked => page is { IsSaving: true } or { IsWriting: true };
     public bool NeedsLeaveDecision => LeaveBlocked || HasDraftChanges;
-    public bool HasRecognitionWork => recognition.HasWork;
+    public bool HasRecognitionWork => recognition.HasWork || savedPhotoReadStop is not null;
     public bool ShowsDatabase { get; private set; }
     public FaceRecognitionView Recognition => recognition;
     public event Action? SectionChanged;
@@ -193,7 +193,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
         facesClosing = true;
         facesActive = false;
         DeactivateDatabase();
-        return recognition.StopAsync();
+        return Task.WhenAll(recognition.StopAsync(), savedPhotoRead);
     }
 
     // ставим на паузу общий плеер, а отдельный импорт продолжаем только в базе
@@ -443,12 +443,14 @@ internal sealed partial class FaceDatabaseView : UserControl {
         string fileName = file.Name;
         try {
             token.ThrowIfCancellationRequested();
+            string? path = file.Path.IsFile && file.Path.Host.Length == 0 ? file.TryGetLocalPath() : null;
+            string? localPath = FaceSamplePhoto.CanOpenPath(path) ? path : null;
             await using Stream stream = await file.OpenReadAsync();
             return await Task.Run(() => {
                 FaceImage photo = FacePhotoDecoder.Decode(stream, token);
                 FaceDetectionResult detection = pipeline.Detect(photo, token);
                 byte[] png = FaceImportPreview.EncodePreview(photo, token);
-                return new FaceImportItem(fileName, detection, png);
+                return new FaceImportItem(fileName, detection, png, sourcePath: localPath);
             }, token);
         }
         catch (Exception error) when (!token.IsCancellationRequested) {
@@ -499,9 +501,12 @@ internal sealed partial class FaceDatabaseView : UserControl {
             active.IsSaving = true;
             status.Text = "Рассчитываем образцы…";
             UpdateControls();
-            FaceSampleInput[] embeddings = await Task.Run(() => chosen.Select(choice =>
-                new FaceSampleInput(active.Pipeline!.ExtractEmbedding(choice.Detection, choice.Index, token), choice.Name))
-                .ToArray(), token);
+            FaceSampleInput[] embeddings = await Task.Run(() => chosen.Select(choice => {
+                FaceImage original = choice.Detection.Source;
+                FaceSamplePhoto? source = choice.SourcePath is { } path
+                    ? new FaceSamplePhoto(path, original.Width, original.Height, choice.Detection.Faces[choice.Index].Bounds) : null;
+                return new FaceSampleInput(active.Pipeline!.ExtractEmbedding(choice.Detection, choice.Index, token), choice.Name, source);
+            }).ToArray(), token);
             if (!IsCurrent(active, token) || !ReferenceEquals(draft, target)) {
                 return;
             }
@@ -750,7 +755,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
             photos.Items.Clear();
             if (draft is not null) {
                 foreach (FaceImportItem photo in draft.Photos) {
-                    ListBoxItem row = CreateRow(photo.FileName, photo.Status, photo);
+                    ListBoxItem row = CreateRow(photo.FileName, photo.Status, photo, compact: true);
                     photos.Items.Add(row);
                     if (ReferenceEquals(photo, selected)) {
                         photos.SelectedItem = row;
@@ -837,7 +842,10 @@ internal sealed partial class FaceDatabaseView : UserControl {
         removePhoto.IsEnabled = idle && SelectedPhoto is not null;
         preview.IsEnabled = idle;
         status.IsVisible = !string.IsNullOrEmpty(status.Text);
+        // резервируем строку состояния, чтобы сообщение не меняло высоту списка и фото
+        profileFeedbackRow.Height = editing ? new GridLength(32) : GridLength.Auto;
         catalogueStatus.IsVisible = !string.IsNullOrEmpty(catalogueStatus.Text);
+        UpdateSavedPhotoPreview();
     }
 
     private sealed record ProfileRow(FaceProfile Profile, FaceProfileAvatarPattern? Avatar);

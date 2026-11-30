@@ -5,13 +5,14 @@ using ImageVisionApp.Models;
 
 namespace ImageVisionApp.ViewModels;
 
-internal readonly record struct FaceImportSelection(FaceDetectionResult Detection, int Index, string? Name);
+internal readonly record struct FaceImportSelection(FaceDetectionResult Detection, int Index, string? Name, string? SourcePath);
 
 internal sealed class FaceImportItem {
     public string FileName { get; }
     public FaceDetectionResult? Detection { get; }
     public byte[]? PreviewPng { get; }
     public string? Error { get; }
+    public string? SourcePath { get; }
     public int? SelectedIndex { get; private set; }
     public string? SampleName { get; set; }
     public bool NeedsSelection => Detection is { Faces.Count: > 1 } && SelectedIndex is null;
@@ -21,11 +22,13 @@ internal sealed class FaceImportItem {
             ? $"Выберите лицо из {Detection!.Faces.Count}" : "Лицо не найдено";
 
     // сохраняем результат конкретного файла, единственная рамка сразу принята
-    public FaceImportItem(string fileName, FaceDetectionResult? detection, byte[]? previewPng, string? error = null) {
+    public FaceImportItem(string fileName, FaceDetectionResult? detection, byte[]? previewPng, string? error = null,
+        string? sourcePath = null) {
         FileName = fileName;
         Detection = detection;
         PreviewPng = previewPng;
         Error = error;
+        SourcePath = sourcePath;
         SelectedIndex = detection is { Faces.Count: 1 } ? 0 : null;
     }
 
@@ -53,6 +56,6 @@ internal sealed class FaceProfileDraft {
             throw new InvalidOperationException("Выберите лицо на каждом групповом фото или уберите это фото.");
         }
         return Photos.Where(photo => photo.SelectedIndex.HasValue)
-            .Select(photo => new FaceImportSelection(photo.Detection!, photo.SelectedIndex!.Value, photo.SampleName)).ToArray();
+            .Select(photo => new FaceImportSelection(photo.Detection!, photo.SelectedIndex!.Value, photo.SampleName, photo.SourcePath)).ToArray();
     }
 }
