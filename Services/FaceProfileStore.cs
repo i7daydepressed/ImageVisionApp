@@ -264,7 +264,11 @@ internal sealed class FaceProfileStore {
         string temporaryPath = Path.Combine(directory, $"profiles.{Guid.NewGuid():N}.tmp");
         bool ownsTemporaryFile = false;
         try {
-            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+            FileStreamOptions options = new() { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+            using (FileStream stream = new(temporaryPath, options)) {
                 ownsTemporaryFile = true;
                 JsonSerializer.Serialize(stream, document, JsonOptions);
                 stream.Flush(flushToDisk: true);
@@ -317,7 +321,7 @@ internal sealed class FaceProfileStore {
                     throw new InvalidDataException($"У профиля {profile.Id} есть неверный номер, имя или вектор образца.");
                 }
                 if (sample.SourcePhoto is { } source &&
-                    (!FaceSamplePhoto.IsAbsoluteLocalPath(source.Path) || !source.HasValidBounds())) {
+                    (!FaceSamplePhoto.IsAbsoluteLocalPath(source.Path) || !source.ToPhoto().HasValidBounds())) {
                     throw new InvalidDataException($"У профиля {profile.Id} неверный путь или рамка исходного фото.");
                 }
                 previous = sample.Number;
@@ -349,7 +353,8 @@ internal sealed class FaceProfileStore {
             if (sample.SourcePhoto is { } source && (!FaceSamplePhoto.CanOpenPath(source.Path) || !source.HasValidBounds())) {
                 throw new ArgumentException("Для исходного фото нужен абсолютный локальный путь и корректная рамка.", nameof(samples));
             }
-            owned.Add(new SampleRecord(0, vector, NormalizeSampleName(sample.Name), sample.SourcePhoto));
+            owned.Add(new SampleRecord(0, vector, NormalizeSampleName(sample.Name),
+                sample.SourcePhoto is { } photo ? SourcePhotoRecord.FromPhoto(photo) : null));
         }
         if (owned.Count == 0) {
             throw new ArgumentException("Профилю нужен хотя бы один образец.", nameof(samples));
@@ -411,7 +416,7 @@ internal sealed class FaceProfileStore {
 
     // передаем вызывающему проверенные значения без доступа к изменению записи
     private static FaceProfile ToSnapshot(ProfileRecord profile) => new(profile.Id, profile.Name,
-        profile.Samples.Select(sample => new FaceProfileSample(sample.Number, sample.Name, sample.Values, sample.SourcePhoto)),
+        profile.Samples.Select(sample => new FaceProfileSample(sample.Number, sample.Name, sample.Values, sample.SourcePhoto?.ToPhoto())),
         profile.Avatar is { } avatar ? new FaceProfileAvatarPattern(avatar.Bits, avatar.PaletteIndex) : null);
 
     // проверяем эксклюзивную блокировку на том же дескрипторе macOS
@@ -423,7 +428,17 @@ internal sealed class FaceProfileStore {
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AvatarRecord? Avatar);
     private sealed record SampleRecord(long Number, float[] Values,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FaceSamplePhoto? SourcePhoto = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SourcePhotoRecord? SourcePhoto = null);
+    private sealed record SourcePhotoRecord(string Path, int Width, int Height, [property: JsonRequired] BoundsRecord Bounds) {
+        // переносим все четыре координаты в сохраняемую запись
+        public static SourcePhotoRecord FromPhoto(FaceSamplePhoto photo) => new(photo.Path, photo.Width, photo.Height,
+            new BoundsRecord(photo.Bounds.Left, photo.Bounds.Top, photo.Bounds.Right, photo.Bounds.Bottom));
+
+        // возвращаем рамку для проверки и показа уже прочитанного образца
+        public FaceSamplePhoto ToPhoto() => new(Path, Width, Height, new FaceBounds(Bounds.Left, Bounds.Top, Bounds.Right, Bounds.Bottom));
+    }
+    private readonly record struct BoundsRecord([property: JsonRequired] float Left, [property: JsonRequired] float Top,
+        [property: JsonRequired] float Right, [property: JsonRequired] float Bottom);
     private sealed record AvatarRecord([property: JsonRequired] uint Bits, [property: JsonRequired] int PaletteIndex);
     private sealed record LegacyDocument(int Version, string PipelineVersion, List<LegacyProfile> Profiles);
     private sealed record LegacyProfile(Guid Id, string Name, List<float[]> Samples);
