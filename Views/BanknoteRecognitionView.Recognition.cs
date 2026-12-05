@@ -36,6 +36,10 @@ internal sealed partial class BanknoteRecognitionView {
         }),
         HorizontalAlignment = HorizontalAlignment.Stretch
     };
+    private readonly CheckBox autoRecognize = new() {
+        Name = "BanknoteAutoRecognition", Content = "Автораспознавание", IsChecked = true,
+        VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly Button recognize = new() {
         Name = "BanknoteRecognize", Content = "Распознать", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center
     };
@@ -57,44 +61,73 @@ internal sealed partial class BanknoteRecognitionView {
         TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 3
     };
     private byte[]? photoBytes;
+    private BanknoteCheckpointInfo? selectedCheckpoint;
     private CancellationTokenSource? recognitionRun;
+    private bool automaticRecognitionPending;
     private string? recognitionFailure;
     private string? checkpointAvailabilityError;
     private bool refreshingCheckpoints;
 
-    // подключаем ручной запуск и сбрасываем результат при смене выбранного чекпоинта
+    // подключаем оба режима и обновляем список весов при возвращении к экрану
     private void ConfigureRecognition() {
         recognize.Click += async (_, _) => await RecognizeAsync();
+        autoRecognize.IsCheckedChanged += (_, _) => ChangeAutomaticRecognition();
         checkpointSelector.SelectionChanged += (_, _) => {
-            if (!refreshingCheckpoints) {
-                InvalidateRecognition();
+            if (!refreshingCheckpoints && UpdateSelectedCheckpoint()) {
+                RefreshAndStartPendingRecognition();
             }
         };
-        checkpointSelector.DropDownOpened += (_, _) => RefreshCheckpoints();
+        checkpointSelector.DropDownOpened += (_, _) => RefreshAndStartPendingRecognition();
         PropertyChanged += (_, args) => {
             if (args.Property == IsVisibleProperty && IsVisible) {
-                RefreshCheckpoints();
+                RefreshAndStartPendingRecognition();
             }
         };
         AttachedToVisualTree += (_, _) => {
             if (IsVisible) {
-                RefreshCheckpoints();
+                RefreshAndStartPendingRecognition();
             }
         };
         owner.Activated += (_, _) => {
             if (IsEffectivelyVisible) {
-                RefreshCheckpoints();
+                RefreshAndStartPendingRecognition();
             }
         };
         AutomationProperties.SetLiveSetting(recognitionStatus, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(recognitionError, AutomationLiveSetting.Assertive);
         InvalidateRecognition();
-        RefreshCheckpoints();
+        RefreshAndStartPendingRecognition();
+    }
+
+    // включение может поставить один запрос, а выключение не отзывает действующий результат или расчет
+    private void ChangeAutomaticRecognition() {
+        if (autoRecognize.IsChecked != true) {
+            automaticRecognitionPending = false;
+            return;
+        }
+        if (photoBytes is not null && !resultSummary.IsVisible &&
+            recognitionRun is not { IsCancellationRequested: false }) {
+            automaticRecognitionPending = true;
+        }
+        RefreshAndStartPendingRecognition();
+    }
+
+    // переустановка того же выбранного чекпоинта не меняет вход расчета
+    private bool UpdateSelectedCheckpoint() {
+        var next = checkpointSelector.SelectedItem as BanknoteCheckpointInfo;
+        if (Equals(selectedCheckpoint, next)) {
+            return false;
+        }
+
+        selectedCheckpoint = next;
+        InvalidateRecognition();
+        return true;
     }
 
     // снимаем прежний ответ сразу, но оставляем занятым слот до выхода старого вызова из DNN
     private void InvalidateRecognition() {
         recognitionRun?.Cancel();
+        automaticRecognitionPending = autoRecognize.IsChecked == true && photoBytes is not null;
         currencyScores.Children.Clear();
         denominationScores.Children.Clear();
         designResult.IsVisible = false;
@@ -102,7 +135,7 @@ internal sealed partial class BanknoteRecognitionView {
         recognitionFailure = null;
         recognitionStatus.Text = "Завершается предыдущий расчёт…";
         recognitionStatus.IsVisible = recognitionRun is not null;
-        if (checkpointSelector.SelectedItem is BanknoteCheckpointInfo selected) {
+        if (selectedCheckpoint is { } selected) {
             ShowCheckpointDetails(selected, applied: false);
         }
         else {
@@ -134,7 +167,7 @@ internal sealed partial class BanknoteRecognitionView {
         }
 
         if (checkpointSelector.ItemsSource is not BanknoteCheckpointInfo[] current || !current.SequenceEqual(available)) {
-            var previous = checkpointSelector.SelectedItem as BanknoteCheckpointInfo;
+            var previous = selectedCheckpoint;
             var selected = previous is not null && available.Contains(previous) ? previous : available.FirstOrDefault();
             refreshingCheckpoints = true;
             try {
@@ -144,33 +177,51 @@ internal sealed partial class BanknoteRecognitionView {
             finally {
                 refreshingCheckpoints = false;
             }
-
-            if (!Equals(selected, previous)) {
-                InvalidateRecognition();
-            }
         }
+        UpdateSelectedCheckpoint();
         checkpointSelector.IsEnabled = available.Length > 0;
         UpdateRecognitionControls();
         return directory;
     }
 
+    // наличие фото и свободного слота определяет доступность ручного запуска в обоих режимах
     private void UpdateRecognitionControls() {
         recognize.IsEnabled = !ownerClosed && photoBytes is not null && recognitionRun is null &&
-            checkpointSelector.SelectedItem is BanknoteCheckpointInfo;
+            selectedCheckpoint is not null;
         recognitionError.Text = checkpointAvailabilityError ?? recognitionFailure;
         recognitionError.IsVisible = recognitionError.Text is not null;
     }
 
-    // фиксируем текущий снимок и чекпоинт до начала фонового расчета
-    private async Task RecognizeAsync() {
-        if (ownerClosed || recognitionRun is not null || photoBytes is not { } input ||
-            checkpointSelector.SelectedItem is not BanknoteCheckpointInfo selected ||
-            RefreshCheckpoints() is not { } directory || !Equals(checkpointSelector.SelectedItem, selected)) {
-            return;
+    // при обновлении списка можно запустить только уже запрошенный расчет для действующего выбора
+    private void RefreshAndStartPendingRecognition() => StartPendingRecognition(RefreshCheckpoints());
+
+    // одну ожидающую автокоманду забирает свободный слот, как только готовы вход и веса
+    private void StartPendingRecognition(string? directory) {
+        if (automaticRecognitionPending && recognitionRun is null && directory is not null &&
+            photoBytes is { } input && selectedCheckpoint is { } selected) {
+            _ = CalculateRecognitionAsync(input, selected, directory);
+        }
+    }
+
+    // нажатие относится к выбранному состоянию, которое пользователь видел перед обновлением списка
+    private Task RecognizeAsync() {
+        if (ownerClosed || recognitionRun is not null || photoBytes is not { } input || selectedCheckpoint is not { } selected) {
+            return Task.CompletedTask;
         }
 
+        string? directory = RefreshCheckpoints();
+        if (directory is not null && Equals(selectedCheckpoint, selected)) {
+            return CalculateRecognitionAsync(input, selected, directory);
+        }
+        StartPendingRecognition(directory);
+        return Task.CompletedTask;
+    }
+
+    // оба режима занимают один слот и выполняют расчет для зафиксированной пары фото и чекпоинта
+    private async Task CalculateRecognitionAsync(byte[] input, BanknoteCheckpointInfo selected, string directory) {
         using CancellationTokenSource run = new();
         recognitionRun = run;
+        automaticRecognitionPending = false;
         recognitionFailure = null;
         UpdateRecognitionControls();
         recognitionStatus.Text = "Распознаём изображение…";
@@ -193,13 +244,13 @@ internal sealed partial class BanknoteRecognitionView {
             recognitionRun = null;
             if (!ownerClosed) {
                 recognitionStatus.IsVisible = false;
-                RefreshCheckpoints();
+                RefreshAndStartPendingRecognition();
             }
         }
 
         // сравниваем данные на входе и при публикации, включая возврат к прежнему выбору
         bool IsCurrent() => !ownerClosed && !run.IsCancellationRequested && ReferenceEquals(input, photoBytes) &&
-            Equals(checkpointSelector.SelectedItem, selected);
+            Equals(selectedCheckpoint, selected);
     }
 
     // загружаем проверенный ONNX и освобождаем его в том же фоновом вызове

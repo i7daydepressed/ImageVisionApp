@@ -98,7 +98,7 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
             photoStatus.IsVisible = false;
             photoBytes = loaded.EncodedPhoto;
             InvalidateRecognition();
-            RefreshCheckpoints();
+            RefreshAndStartPendingRecognition();
             previous?.Dispose();
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) {
@@ -141,6 +141,7 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         ownerClosed = true;
         photoLoad?.Cancel();
         recognitionRun?.Cancel();
+        automaticRecognitionPending = false;
         photoBytes = null;
         Bitmap? previous = photoPreview.Source as Bitmap;
         photoPreview.Source = null;
@@ -222,10 +223,6 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
     private Border CreatePhotoCard() {
         TextBlock title = new() {
             Text = "Изображение", FontSize = 18, FontWeight = FontWeight.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        CheckBox autoRecognize = new() {
-            Name = "BanknoteAutoRecognition", Content = "Автораспознавание", IsChecked = false, IsEnabled = false,
             VerticalAlignment = VerticalAlignment.Center
         };
         Grid header = new() {
