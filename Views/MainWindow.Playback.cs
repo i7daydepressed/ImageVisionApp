@@ -82,7 +82,7 @@ public partial class MainWindow {
 
     // управляет плеером с клавиатуры, сохраняя обычный ввод в текстовых полях
     private void VideoPlayback_OnKeyDown(object? sender, KeyEventArgs e) {
-        if (IsComparisonPageVisible || IsFacesDatabaseVisible || IsFacesCameraActive || UsesFacesSectionKeys(e.Source) ||
+        if (SharedVideoControlsHidden || UsesFacesSectionKeys(e.Source) ||
             videoExportButton.Flyout?.IsOpen == true ||
             e.Key == Key.Space && (IsComparisonButtonInput(e.Source) || IsVideoExportButtonInput(e.Source) ||
                 IsFacesNavigationInput(e.Source)) ||
@@ -121,7 +121,7 @@ public partial class MainWindow {
 
     // переключатели вида и кнопки раздела сохраняют собственный клавиатурный ввод
     private bool UsesFacesSectionKeys(object? source) =>
-        IsFacesPageVisible && source is Visual visual && visual.GetSelfAndVisualAncestors().Any(control =>
+        IsFaceRecognitionVisible && source is Visual visual && visual.GetSelfAndVisualAncestors().Any(control =>
             control is TabStrip or ComboBox or ComboBoxItem or MenuItem or ListBox or ListBoxItem ||
             control is Button && !ReferenceEquals(control, videoPlayButton));
 

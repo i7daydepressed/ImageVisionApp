@@ -12,6 +12,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ImageVisionApp.Models;
 using ImageVisionApp.Services;
 using ImageVisionApp.ViewModels;
@@ -21,10 +22,15 @@ namespace ImageVisionApp.Views;
 internal sealed partial class FaceDatabaseView : UserControl {
     private const int VectorColumns = 4;
     private static readonly FontFamily VectorFont = new("Menlo, monospace");
+    private enum Section { FaceRecognition, FaceDatabase, Banknotes }
+
     private readonly Window owner;
     private readonly FaceRecognitionView recognition;
     private readonly Grid databaseSection;
+    private readonly BanknoteRecognitionView banknotes;
     private readonly Button openDatabase = new() { Content = "База лиц" };
+    private readonly Button openBanknotes = new() { Content = "Распознавание купюр" };
+    private readonly Button backFromBanknotes = new() { Content = "К лицам" };
     private readonly Button backToRecognition = new() { Content = "К распознаванию" };
     private readonly ListBox profiles = new();
     private readonly ListBox photos = new();
@@ -73,6 +79,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
     private bool leaveDialogOpen;
     private bool facesActive;
     private bool facesClosing;
+    private Section section = Section.FaceRecognition;
     private MainViewModel? media;
     private ProfileRow? SelectedProfileRow => (profiles.SelectedItem as ListBoxItem)?.Tag as ProfileRow;
     private FaceProfile? SelectedProfile => SelectedProfileRow?.Profile;
@@ -85,14 +92,17 @@ internal sealed partial class FaceDatabaseView : UserControl {
     private bool LeaveBlocked => page is { IsSaving: true } or { IsWriting: true };
     public bool NeedsLeaveDecision => LeaveBlocked || HasDraftChanges;
     public bool HasRecognitionWork => recognition.HasWork || savedPhotoReadStop is not null;
-    public bool ShowsDatabase { get; private set; }
+    public bool ShowsRecognition => section == Section.FaceRecognition;
+    public bool ShowsDatabase => section == Section.FaceDatabase;
+    public bool ShowsBanknotes => section == Section.Banknotes;
     public FaceRecognitionView Recognition => recognition;
     public event Action? SectionChanged;
 
-    // собираем независимые контролы лица, данные загружаются только при входе
+    // сохраняем отдельные контролы лиц, базы и купюр на время работы окна
     public FaceDatabaseView(Window owner) {
         this.owner = owner;
-        recognition = new FaceRecognitionView(openDatabase);
+        recognition = new FaceRecognitionView(openDatabase, openBanknotes);
+        banknotes = new BanknoteRecognitionView(backFromBanknotes) { IsVisible = false };
         AutomationProperties.SetName(name, "Имя профиля");
         AutomationProperties.SetName(profiles, "Профили");
         AutomationProperties.SetName(photos, "Файлы импорта");
@@ -112,8 +122,10 @@ internal sealed partial class FaceDatabaseView : UserControl {
             RowDefinitions = new RowDefinitions("Auto,*"), Children = { backToRecognition, catalogue },
             IsVisible = false
         };
-        Content = new Grid { Children = { recognition, databaseSection } };
+        Content = new Grid { Children = { recognition, databaseSection, banknotes } };
         openDatabase.Click += (_, _) => ShowDatabase();
+        openBanknotes.Click += (_, _) => ShowBanknotes();
+        backFromBanknotes.Click += (_, _) => ReturnFromBanknotes();
         backToRecognition.Click += async (_, _) => await ReturnToRecognitionAsync();
         profiles.SelectionChanged += (_, _) => {
             if (!changingSelection && draft is null) {
@@ -176,12 +188,12 @@ internal sealed partial class FaceDatabaseView : UserControl {
         if (ShowsDatabase) {
             ActivateDatabase();
         }
-        else {
+        else if (ShowsRecognition) {
             recognition.Activate();
         }
     }
 
-    // прекращаем работу обеих вкладок при уходе из раздела
+    // останавливаем работу лиц и базы при уходе с верхней вкладки
     public void Deactivate() {
         facesActive = false;
         recognition.Deactivate();
@@ -198,12 +210,12 @@ internal sealed partial class FaceDatabaseView : UserControl {
 
     // ставим на паузу общий плеер, а отдельный импорт продолжаем только в базе
     private void ShowDatabase() {
-        if (!facesActive || facesClosing || ShowsDatabase) {
+        if (!facesActive || facesClosing || !ShowsRecognition) {
             return;
         }
         media?.PauseVideoPlayback();
         recognition.Deactivate();
-        SetSection(database: true);
+        SetSection(Section.FaceDatabase);
         ActivateDatabase();
         backToRecognition.Focus();
     }
@@ -214,16 +226,43 @@ internal sealed partial class FaceDatabaseView : UserControl {
             return;
         }
         DeactivateDatabase();
-        SetSection(database: false);
+        SetSection(Section.FaceRecognition);
         recognition.Activate();
         openDatabase.Focus();
     }
 
-    // скрываем один раздел целиком, чтобы его клавиши и контролы не принимали ввод
-    private void SetSection(bool database) {
-        ShowsDatabase = database;
-        recognition.IsVisible = !database;
-        databaseSection.IsVisible = database;
+    // оставляем общий ролик на текущей позиции и освобождаем камеру при уходе к купюрам
+    private void ShowBanknotes() {
+        if (!facesActive || facesClosing || !ShowsRecognition) {
+            return;
+        }
+        media?.PauseVideoPlayback();
+        recognition.Deactivate();
+        SetSection(Section.Banknotes);
+        // переводим фокус, когда кнопка нового раздела доступна после разметки
+        Dispatcher.UIThread.Post(() => {
+            if (facesActive && !facesClosing && ShowsBanknotes) {
+                backFromBanknotes.Focus();
+            }
+        }, DispatcherPriority.Loaded);
+    }
+
+    // подключаем лица к сохраненному документу и возвращаем фокус к кнопке входа в купюры
+    private void ReturnFromBanknotes() {
+        if (!facesActive || facesClosing || !ShowsBanknotes) {
+            return;
+        }
+        SetSection(Section.FaceRecognition);
+        recognition.Activate();
+        openBanknotes.Focus();
+    }
+
+    // оставляем видимым только выбранный раздел и обновляем команды общего окна
+    private void SetSection(Section next) {
+        section = next;
+        recognition.IsVisible = ShowsRecognition;
+        databaseSection.IsVisible = ShowsDatabase;
+        banknotes.IsVisible = ShowsBanknotes;
         SectionChanged?.Invoke();
     }
 

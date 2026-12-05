@@ -4,7 +4,6 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
-using Avalonia.Media;
 using Avalonia.VisualTree;
 using ImageVisionApp.ViewModels;
 
@@ -18,8 +17,10 @@ public partial class MainWindow {
     private bool facesCloseConfirmed;
     private bool facesClosePending;
     private bool IsFacesPageVisible => facesPage is not null && ReferenceEquals(pageHost.Content, facesPage);
+    private bool IsFaceRecognitionVisible => IsFacesPageVisible && facesPage!.ShowsRecognition;
     private bool IsFacesDatabaseVisible => IsFacesPageVisible && facesPage!.ShowsDatabase;
-    private bool IsFacesCameraActive => IsFacesPageVisible && facesPage!.Recognition.CameraActive;
+    private bool IsBanknotesVisible => IsFacesPageVisible && facesPage!.ShowsBanknotes;
+    private bool IsFacesCameraActive => IsFaceRecognitionVisible && facesPage!.Recognition.CameraActive;
     private readonly Button mediaSettingsButton = new() { Content = "⚙", IsVisible = false };
 
     private readonly ToggleButton informationPageButton = new ToggleButton {
@@ -39,12 +40,7 @@ public partial class MainWindow {
         Content = "Работа с видеорядом"
     };
 
-    private readonly ToggleButton facesPageButton = new() {
-        Content = new PathIcon {
-            Width = 19, Height = 19,
-            Data = Geometry.Parse("M12,1 A11,11 0 1 0 12,23 A11,11 0 1 0 12,1 Z M12,3 A9,9 0 1 1 12,21 A9,9 0 1 1 12,3 Z M8,8 A1.4,1.4 0 1 0 8,10.8 A1.4,1.4 0 1 0 8,8 Z M16,8 A1.4,1.4 0 1 0 16,10.8 A1.4,1.4 0 1 0 16,8 Z M7.5,13 Q12,18 16.5,13 L18,14 Q12,21 6,14 Z")
-        }
-    };
+    private readonly ToggleButton facesPageButton = new() { Content = "Распознавание" };
 
     private StackPanel CreatePageNavigation() {
         // страницы и обработчики создаются один раз, переход меняет только pageHost
@@ -66,8 +62,7 @@ public partial class MainWindow {
                 videoForegroundPage?.Focus();
             }
         };
-        AutomationProperties.SetName(facesPageButton, "Лица");
-        ToolTip.SetTip(facesPageButton, "Лица");
+        AutomationProperties.SetName(facesPageButton, "Распознавание");
         facesPageButton.Click += (_, _) => ShowMainPage(facesPage);
 
         StackPanel navigation = new StackPanel {
@@ -144,7 +139,7 @@ public partial class MainWindow {
         UpdateVideoFrameSaveButton();
     }
 
-    // скрываем общий таймлайн в базе и не переносим туда удержание клавиш
+    // обновляем общий таймлайн и сбрасываем удержание клавиш при смене раздела
     private void UpdateFacesSection() {
         videoSpaceHeld = videoPreviewUpHeld = false;
         videoDragDocument = null;
@@ -152,7 +147,7 @@ public partial class MainWindow {
         UpdateVideoFrameSaveButton();
     }
 
-    // пробел на входе в «Лица» остается командой кнопки при открытом видео
+    // пробел на вкладке распознавания остается командой кнопки при открытом видео
     private bool IsFacesNavigationInput(object? source) =>
         source is Avalonia.Visual visual && visual.GetSelfAndVisualAncestors().Contains(facesPageButton);
 

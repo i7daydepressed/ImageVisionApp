@@ -30,7 +30,7 @@ public partial class MainWindow {
 
     // фиксируем выбранный вид до диалогов и передаём фоновой задаче независимый снимок
     private async void ExportVideoButton_OnClick(object? sender, RoutedEventArgs e) {
-        if (videoExportStop is not null || videoFrameSaveBusy || IsComparisonPageVisible || IsFacesDatabaseVisible || IsFacesCameraActive ||
+        if (videoExportStop is not null || videoFrameSaveBusy || SharedVideoControlsHidden ||
             DataContext is not MainViewModel { CurrentDocument: { Kind: MediaKind.Video, SourcePath: not null } document } viewModel) {
             return;
         }
@@ -103,7 +103,7 @@ public partial class MainWindow {
 
     // учитываем выбранный «Вход» или «Результат», а также исходный вид редактора
     private VideoExportView SelectedVideoExportView(MainViewModel viewModel) {
-        if (IsFacesPageVisible && !IsFacesDatabaseVisible) {
+        if (IsFaceRecognitionVisible) {
             return facesPage!.Recognition.ShowsResult ? VideoExportView.FacesOutput : VideoExportView.FacesInput;
         }
         if (ReferenceEquals(pageHost.Content, videoForegroundPage)) {

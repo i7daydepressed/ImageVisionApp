@@ -49,6 +49,7 @@ public partial class MainWindow {
 
     private bool IsComparisonPageVisible => comparisonSelected && ReferenceEquals(pageHost.Content, analysisPage);
     private bool IsAnalysisMethodsVisible => !comparisonSelected && ReferenceEquals(pageHost.Content, analysisPage);
+    private bool SharedVideoControlsHidden => IsComparisonPageVisible || IsFacesDatabaseVisible || IsBanknotesVisible || IsFacesCameraActive;
 
     // сохраняем анализ и сетку при переключении кнопками внутри страницы
     private Grid CreateAnalysisSections(Grid methods) {
@@ -83,7 +84,7 @@ public partial class MainWindow {
     private void UpdateAnalysisSection() {
         (DataContext as MainViewModel)?.SetVideoAnalysisVisible(IsAnalysisMethodsVisible);
         if (videoPlaybackHost is not null) {
-            videoPlaybackHost.IsVisible = !IsComparisonPageVisible && !IsFacesDatabaseVisible && !IsFacesCameraActive;
+            videoPlaybackHost.IsVisible = !SharedVideoControlsHidden;
         }
         UpdateMediaSettingsAvailability();
     }

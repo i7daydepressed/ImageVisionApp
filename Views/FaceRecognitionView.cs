@@ -51,8 +51,8 @@ internal sealed partial class FaceRecognitionView : UserControl {
     public bool HasWork => !photoDecode.IsCompleted || !photoRecognition.IsCompleted || !profileOptionsRead.IsCompleted ||
         HasCameraWork || liveJobs.Exists(task => !task.IsCompleted) || model?.HasFaceVideoWork == true;
 
-    // располагаем исходный кадр, распознавание и вход в базу как соседние части одной вкладки
-    public FaceRecognitionView(Button openDatabase) {
+    // располагаем предпросмотр лиц и переходы к другим разделам в одной вкладке
+    public FaceRecognitionView(Button openDatabase, Button openBanknotes) {
         AutomationProperties.SetName(input, "Исходный кадр «Лиц»");
         AutomationProperties.SetName(unprocessed, "Оригинал без обработки");
         AutomationProperties.SetName(preview, "Кадр распознавания");
@@ -60,13 +60,16 @@ internal sealed partial class FaceRecognitionView : UserControl {
         resultPane = CreatePreviewPane(new Grid { Children = { preview, unprocessed } });
         inputPane.PointerPressed += (_, _) => inputPane.Focus();
         resultPane.PointerPressed += (_, _) => resultPane.Focus();
-        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 8, Children = { tabs } };
-        Grid.SetColumn(cameraAction, 1);
-        header.Children.Add(cameraAction);
-        Grid.SetColumn(cameraSaveFrame, 2);
-        header.Children.Add(cameraSaveFrame);
-        Grid.SetColumn(openDatabase, 3);
-        header.Children.Add(openDatabase);
+        StackPanel sections = new() {
+            Orientation = Orientation.Horizontal, Spacing = 8, Children = { openDatabase, openBanknotes }
+        };
+        // переносим кнопки при узком окне и держим оба перехода рядом
+        WrapPanel actions = new() {
+            HorizontalAlignment = HorizontalAlignment.Right, ItemSpacing = 8, LineSpacing = 4,
+            Children = { cameraAction, cameraSaveFrame, sections }
+        };
+        Grid header = new() { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, Children = { tabs, actions } };
+        Grid.SetColumn(actions, 1);
         cameraAction.Click += (_, _) => ToggleCamera();
         cameraSaveFrame.Click += (_, _) => CameraPhotoRequested?.Invoke();
         cameraClock.Tick += (_, _) => ReadCameraTick();

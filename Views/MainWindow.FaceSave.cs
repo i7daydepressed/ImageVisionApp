@@ -11,7 +11,7 @@ public partial class MainWindow {
 
     // берем готовый PNG до диалога, нажатый вид не изменится вместе с настройками
     private async void SaveFacesPhoto() {
-        if (savingFacePhoto || !IsFacesPageVisible || IsFacesDatabaseVisible ||
+        if (savingFacePhoto || !IsFaceRecognitionVisible ||
             DataContext is not MainViewModel { CurrentDocument: { Kind: MediaKind.Image } document } viewModel) {
             return;
         }
