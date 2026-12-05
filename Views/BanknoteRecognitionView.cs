@@ -1,18 +1,46 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 
 namespace ImageVisionApp.Views;
 
 internal sealed class BanknoteRecognitionView : UserControl {
-    // собираем отдельный экран без привязки к общему медиадокументу
-    public BanknoteRecognitionView(Button back) {
-        Button open = new() {
-            Content = "Открыть изображение…", IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Left
-        };
+    private readonly Window owner;
+    private readonly Button open = new() {
+        Content = "Открыть изображение…", HorizontalAlignment = HorizontalAlignment.Left
+    };
+    private readonly Image photoPreview = new() { Name = "BanknotePhotoPreview", Stretch = Stretch.Uniform };
+    private readonly TextBlock emptyPhoto = new() {
+        Name = "BanknoteEmptyPhoto", Text = "Откройте изображение купюры",
+        TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock photoFileName = new() {
+        Name = "BanknotePhotoFileName", IsVisible = false, TextTrimming = TextTrimming.CharacterEllipsis
+    };
+    private readonly TextBlock photoStatus = new() {
+        Name = "BanknotePhotoStatus", IsVisible = false, TextWrapping = TextWrapping.Wrap,
+        MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis
+    };
+    private CancellationTokenSource? photoLoad;
+    private bool ownerClosed;
+
+    // собираем отдельный экран и привязываем ресурсы фото к сроку жизни окна
+    public BanknoteRecognitionView(Window owner, Button back) {
+        this.owner = owner;
+        owner.Closed += (_, _) => ReleasePhoto();
+        open.Click += async (_, _) => await PickPhotoAsync();
+        AutomationProperties.SetName(photoPreview, "Предпросмотр фото купюры");
         Grid toolbar = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { open, back } };
         Grid.SetColumn(back, 1);
 
@@ -28,6 +56,84 @@ internal sealed class BanknoteRecognitionView : UserControl {
             Children = { toolbar, cards }
         };
         Grid.SetRow(cards, 1);
+    }
+
+    // публикуем имя и растровый предпросмотр только после успешной загрузки файла
+    private async Task PickPhotoAsync() {
+        if (ownerClosed || photoLoad is not null) {
+            return;
+        }
+
+        using CancellationTokenSource load = new();
+        photoLoad = load;
+        open.IsEnabled = false;
+        IReadOnlyList<IStorageFile>? files = null;
+        Bitmap? candidate = null;
+        try {
+            files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+                Title = "Открыть изображение купюры", AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Изображения (JPEG, PNG, WebP)") {
+                    Patterns = ["*.jpg", "*.jpeg", "*.png", "*.webp"]
+                }]
+            });
+            if (ownerClosed || files.Count == 0) {
+                return;
+            }
+
+            IStorageFile file = files[0];
+            string name = file.Name;
+            candidate = await LoadPhotoPreviewAsync(file, load.Token);
+            if (ownerClosed) {
+                return;
+            }
+
+            Bitmap? previous = photoPreview.Source as Bitmap;
+            photoPreview.Source = candidate;
+            candidate = null;
+            photoFileName.Text = name;
+            photoFileName.IsVisible = true;
+            emptyPhoto.IsVisible = false;
+            photoStatus.IsVisible = false;
+            previous?.Dispose();
+        }
+        catch (OperationCanceledException) when (load.IsCancellationRequested) {
+            // чтение отменяется при закрытии окна купюр
+        }
+        catch (Exception error) {
+            if (!ownerClosed) {
+                photoStatus.Text = $"Не удалось открыть изображение. {error.Message}";
+                photoStatus.IsVisible = true;
+            }
+        }
+        finally {
+            photoLoad = null;
+            open.IsEnabled = !ownerClosed;
+            candidate?.Dispose();
+            if (files is not null) {
+                foreach (IStorageFile file in files) {
+                    file.Dispose();
+                }
+            }
+        }
+    }
+
+    // дочитываем поток выбора и декодируем весь снимок вне потока интерфейса
+    private static async Task<Bitmap> LoadPhotoPreviewAsync(IStorageFile file, CancellationToken token) {
+        using MemoryStream bytes = new();
+        await using (Stream source = await file.OpenReadAsync()) {
+            await source.CopyToAsync(bytes, token);
+        }
+        bytes.Position = 0;
+        return await Task.Run(() => new Bitmap(bytes), token);
+    }
+
+    // отменяем чтение и освобождаем снимок только при закрытии всего окна
+    private void ReleasePhoto() {
+        ownerClosed = true;
+        photoLoad?.Cancel();
+        Bitmap? previous = photoPreview.Source as Bitmap;
+        photoPreview.Source = null;
+        previous?.Dispose();
     }
 
     // показываем места для выбранного состояния модели и трех независимых списков оценок
@@ -97,8 +203,8 @@ internal sealed class BanknoteRecognitionView : UserControl {
         return result;
     }
 
-    // оставляем область предпросмотра пустой и держим обе команды запуска в ее заголовке
-    private static Border CreatePhotoCard() {
+    // показываем локальное фото и его имя под заголовком с обеими командами распознавания
+    private Border CreatePhotoCard() {
         TextBlock title = new() {
             Text = "Изображение", FontSize = 18, FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
@@ -115,15 +221,16 @@ internal sealed class BanknoteRecognitionView : UserControl {
         Grid.SetColumn(autoRecognize, 1);
         Grid.SetColumn(recognize, 2);
 
-        Border preview = CreateCard(new TextBlock {
-            Text = "Откройте изображение купюры",
-            TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        Border preview = CreateCard(new Grid { Children = { photoPreview, emptyPhoto } });
+        header.Margin = new Thickness(0, 0, 0, 12);
+        photoFileName.Margin = new Thickness(0, 8, 0, 0);
+        photoStatus.Margin = new Thickness(0, 4, 0, 0);
         Grid photo = new() {
-            RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 12, Children = { header, preview }
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), Children = { header, preview, photoFileName, photoStatus }
         };
         Grid.SetRow(preview, 1);
+        Grid.SetRow(photoFileName, 2);
+        Grid.SetRow(photoStatus, 3);
         return CreateCard(photo);
     }
 

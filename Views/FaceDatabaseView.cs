@@ -102,7 +102,7 @@ internal sealed partial class FaceDatabaseView : UserControl {
     public FaceDatabaseView(Window owner) {
         this.owner = owner;
         recognition = new FaceRecognitionView(openDatabase, openBanknotes);
-        banknotes = new BanknoteRecognitionView(backFromBanknotes) { IsVisible = false };
+        banknotes = new BanknoteRecognitionView(owner, backFromBanknotes) { IsVisible = false };
         AutomationProperties.SetName(name, "Имя профиля");
         AutomationProperties.SetName(profiles, "Профили");
         AutomationProperties.SetName(photos, "Файлы импорта");
