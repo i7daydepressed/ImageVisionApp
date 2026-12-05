@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -15,16 +16,11 @@ using ImageVisionApp.Services;
 namespace ImageVisionApp.Views;
 
 internal sealed partial class BanknoteRecognitionView {
-    private const string CurrencyName = "Российский рубль";
-    private const string ModelPurpose = "Пилот для российских банкнот 50 и 100 рублей.";
-    private static readonly BanknoteCheckpointInfo[] KnownCheckpoints = [
-        BanknoteRecognitionService.DescribeCheckpoint(BanknoteCheckpoint.Head),
-        BanknoteRecognitionService.DescribeCheckpoint(BanknoteCheckpoint.Finetuned)
-    ];
-    private static string ModelName => KnownCheckpoints[0].ModelName;
-
     private readonly ComboBox modelSelector = new() {
-        Name = "BanknoteModelSelection", ItemsSource = new[] { ModelName }, SelectedIndex = 0,
+        Name = "BanknoteModelSelection", PlaceholderText = "Нет моделей", IsEnabled = false,
+        ItemTemplate = new FuncDataTemplate<BanknoteModelInfo>((model, _) => new TextBlock {
+            Text = model?.DisplayName, TextWrapping = TextWrapping.Wrap
+        }),
         HorizontalAlignment = HorizontalAlignment.Stretch
     };
     private readonly ComboBox checkpointSelector = new() {
@@ -32,7 +28,8 @@ internal sealed partial class BanknoteRecognitionView {
         ItemTemplate = new FuncDataTemplate<BanknoteCheckpointInfo>((checkpoint, _) => new TextBlock {
             Text = checkpoint is null
                 ? null
-                : $"{checkpoint.Id} · эпоха {checkpoint.Epoch}\n{FormatExportDate(checkpoint)}"
+                : $"{checkpoint.DisplayName} · эпоха {checkpoint.Epoch}\n{FormatExportDate(checkpoint)}",
+            TextWrapping = TextWrapping.Wrap
         }),
         HorizontalAlignment = HorizontalAlignment.Stretch
     };
@@ -77,6 +74,12 @@ internal sealed partial class BanknoteRecognitionView {
                 RefreshAndStartPendingRecognition();
             }
         };
+        modelSelector.SelectionChanged += (_, _) => {
+            if (!refreshingCheckpoints) {
+                RefreshAndStartPendingRecognition();
+            }
+        };
+        modelSelector.DropDownOpened += (_, _) => RefreshAndStartPendingRecognition();
         checkpointSelector.DropDownOpened += (_, _) => RefreshAndStartPendingRecognition();
         PropertyChanged += (_, args) => {
             if (args.Property == IsVisibleProperty && IsVisible) {
@@ -139,26 +142,26 @@ internal sealed partial class BanknoteRecognitionView {
             ShowCheckpointDetails(selected, applied: false);
         }
         else {
-            modelDetails.Text = $"{ModelName}\n{ModelPurpose}\nЧекпоинт не выбран.";
+            modelDetails.Text = "Нет выбранной модели и чекпоинта.";
             ToolTip.SetTip(modelDetails, null);
         }
         UpdateRecognitionControls();
     }
 
-    // показываем только поддерживаемые файлы и сохраняем текущий выбор, пока файл доступен
+    // за одно обновление подбираем установленную модель и чекпоинт, не меняя выбор без причины
     private string? RefreshCheckpoints() {
         if (ownerClosed) {
             return null;
         }
 
         string? directory = null;
-        BanknoteCheckpointInfo[] available = [];
+        BanknoteCheckpointInfo[] installed = [];
         try {
             string root = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
                 Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable)).CheckoutRoot;
             directory = Path.Combine(root, "banknote-models");
-            available = KnownCheckpoints.Where(checkpoint => File.Exists(Path.Combine(directory, checkpoint.FileName))).ToArray();
-            checkpointAvailabilityError = available.Length == 0
+            installed = BanknoteModelCatalog.Checkpoints.Where(checkpoint => File.Exists(Path.Combine(directory, checkpoint.FileName))).ToArray();
+            checkpointAvailabilityError = installed.Length == 0
                 ? "В папке banknote-models нет поддерживаемых чекпоинтов."
                 : null;
         }
@@ -166,20 +169,32 @@ internal sealed partial class BanknoteRecognitionView {
             checkpointAvailabilityError = $"Модели купюр недоступны. {error.Message}";
         }
 
-        if (checkpointSelector.ItemsSource is not BanknoteCheckpointInfo[] current || !current.SequenceEqual(available)) {
-            var previous = selectedCheckpoint;
-            var selected = previous is not null && available.Contains(previous) ? previous : available.FirstOrDefault();
-            refreshingCheckpoints = true;
-            try {
-                checkpointSelector.ItemsSource = available;
-                checkpointSelector.SelectedItem = selected;
+        var models = installed.Select(checkpoint => checkpoint.Model).Distinct().ToArray();
+        var model = modelSelector.SelectedItem as BanknoteModelInfo;
+        if (model is null || !models.Contains(model)) {
+            model = models.FirstOrDefault();
+        }
+        var checkpoints = installed.Where(checkpoint => Equals(checkpoint.Model, model)).ToArray();
+        var previous = selectedCheckpoint;
+        var selected = previous is not null && checkpoints.Contains(previous) ? previous : checkpoints.FirstOrDefault();
+
+        refreshingCheckpoints = true;
+        try {
+            if (modelSelector.ItemsSource is not BanknoteModelInfo[] currentModels || !currentModels.SequenceEqual(models)) {
+                modelSelector.ItemsSource = models;
             }
-            finally {
-                refreshingCheckpoints = false;
+            modelSelector.SelectedItem = model;
+            if (checkpointSelector.ItemsSource is not BanknoteCheckpointInfo[] current || !current.SequenceEqual(checkpoints)) {
+                checkpointSelector.ItemsSource = checkpoints;
             }
+            checkpointSelector.SelectedItem = selected;
+        }
+        finally {
+            refreshingCheckpoints = false;
         }
         UpdateSelectedCheckpoint();
-        checkpointSelector.IsEnabled = available.Length > 0;
+        modelSelector.IsEnabled = models.Length > 0;
+        checkpointSelector.IsEnabled = checkpoints.Length > 0;
         UpdateRecognitionControls();
         return directory;
     }
@@ -263,34 +278,35 @@ internal sealed partial class BanknoteRecognitionView {
 
     // суммируем оценки валюты отдельно от номиналов и берем итог из допустимых классов пилота
     private void ShowRecognition(BanknoteCheckpointInfo checkpoint, BanknoteClassScore[] scores) {
-        var ranked = scores.OrderByDescending(score => score.Probability)
-            .Select(score => (Nominal: score.Label switch {
-                "RUB_0050" => 50,
-                "RUB_0100" => 100,
-                _ => throw new InvalidDataException($"Неизвестная метка пилота: {score.Label}.")
-            }, score.Probability)).ToArray();
+        SetScores(currencyScores, scores.GroupBy(score => score.Class.CurrencyName)
+            .Select(group => (group.Key, group.Sum(score => score.Probability))));
+        SetScores(denominationScores, scores.GroupBy(score => score.Class.Nominal)
+            .Select(group => (group.Key.ToString(CultureInfo.CurrentCulture), group.Sum(score => score.Probability))));
 
-        currencyScores.Children.Clear();
-        denominationScores.Children.Clear();
-        currencyScores.Children.Add(CreateScore(CurrencyName, ranked.Sum(score => score.Probability)));
-        foreach (var score in ranked) {
-            denominationScores.Children.Add(CreateScore(score.Nominal.ToString(CultureInfo.CurrentCulture), score.Probability));
-        }
+        BanknoteClass top = scores.MaxBy(score => score.Probability).Class;
         designResult.IsVisible = true;
-        resultSummary.Text = $"Итог: {CurrencyName}, {ranked[0].Nominal}";
+        resultSummary.Text = $"Итог: {top.CurrencyName}, {top.Nominal}";
         resultSummary.IsVisible = true;
 
         ShowCheckpointDetails(checkpoint, applied: true);
     }
 
+    // показываем отдельный список признака по убыванию суммарной вероятности
+    private static void SetScores(StackPanel panel, IEnumerable<(string Label, double Probability)> scores) {
+        panel.Children.Clear();
+        foreach (var score in scores.OrderByDescending(score => score.Probability)) {
+            panel.Children.Add(CreateScore(score.Label, score.Probability));
+        }
+    }
+
     // указываем статус чекпоинта и показываем хеш только после успешного расчета
     private void ShowCheckpointDetails(BanknoteCheckpointInfo checkpoint, bool applied) {
         string state = applied ? "Применён" : "Выбран";
-        modelDetails.Text = $"{checkpoint.ModelName}\n{ModelPurpose}\n" +
-            $"{state} чекпоинт {checkpoint.Id}, этап {checkpoint.Stage}, эпоха {checkpoint.Epoch}.\n" +
+        modelDetails.Text = $"{checkpoint.Model.DisplayName}\n{checkpoint.Model.Purpose}\n" +
+            $"{state} чекпоинт {checkpoint.DisplayName}, этап {checkpoint.Stage}, эпоха {checkpoint.Epoch}.\n" +
             $"Экспорт ONNX {FormatExportDate(checkpoint)} ({checkpoint.ExportedAt:zzz}).\n" +
             $"Файл {checkpoint.FileName}.\n" +
-            $"Сбалансированная точность на валидационной выборке пилота: {FormatProbability(checkpoint.PilotValidationBalancedAccuracy)}.";
+            $"{checkpoint.ValidationMetric}: {FormatProbability(checkpoint.ValidationValue)}.";
         ToolTip.SetTip(modelDetails, applied ? $"SHA-256: {checkpoint.Sha256}" : null);
     }
 

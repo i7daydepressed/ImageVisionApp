@@ -151,7 +151,7 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
     // размещаем выбор модели и три независимых списка оценок рядом с предпросмотром
     private Border CreateClassificationCard() {
         Grid configuration = new() {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, MinWidth = 224,
+            ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8, MinWidth = 224,
             Children = {
                 CreateConfigurationField("Модель", modelSelector, column: 0),
                 CreateConfigurationField("Чекпоинт", checkpointSelector, column: 1)

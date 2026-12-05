@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -8,23 +7,11 @@ using OpenCvSharp.Dnn;
 
 namespace ImageVisionApp.Services;
 
-internal enum BanknoteCheckpoint { Head, Finetuned }
-
-internal sealed record BanknoteCheckpointInfo(
-    BanknoteCheckpoint Id, string ModelName, string Stage, int Epoch, DateTimeOffset ExportedAt, string Sha256,
-    double PilotValidationBalancedAccuracy) {
-    public string FileName {
-        get {
-            string timestamp = ExportedAt.ToString("yyyy-MM-dd_HH-mm", CultureInfo.InvariantCulture);
-            return $"{timestamp}_{Stage}_epoch-{Epoch}.onnx";
-        }
-    }
+internal readonly record struct BanknoteClassScore(BanknoteClass Class, float Logit, double Probability) {
+    public string Label => Class.Label;
 }
 
-internal readonly record struct BanknoteClassScore(string Label, float Logit, double Probability);
-
 internal sealed class BanknoteRecognitionService : IDisposable {
-    private const string ModelName = "ResNet-18";
     private readonly object gate = new();
     private readonly Net network;
     private bool disposed;
@@ -32,14 +19,14 @@ internal sealed class BanknoteRecognitionService : IDisposable {
     public BanknoteCheckpointInfo Checkpoint { get; }
 
     // возвращаем сведения об эталонном чекпоинте без чтения локальных весов
-    public static BanknoteCheckpointInfo DescribeCheckpoint(BanknoteCheckpoint checkpoint) => GetSpecification(checkpoint).Info;
+    public static BanknoteCheckpointInfo DescribeCheckpoint(BanknoteCheckpoint checkpoint) => BanknoteModelCatalog.GetCheckpoint(checkpoint);
 
     // открываем одно выбранное состояние ResNet-18 из переданного каталога
     public BanknoteRecognitionService(string modelDirectory, BanknoteCheckpoint checkpoint) {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
-        var (info, length) = GetSpecification(checkpoint);
+        BanknoteCheckpointInfo info = DescribeCheckpoint(checkpoint);
         string fileName = info.FileName;
-        byte[] model = ReadModel(Path.Combine(modelDirectory, fileName), length);
+        byte[] model = ReadModel(Path.Combine(modelDirectory, fileName), info.ByteLength);
         string hash = Convert.ToHexStringLower(SHA256.HashData(model));
         if (!string.Equals(hash, info.Sha256, StringComparison.Ordinal)) {
             throw new InvalidDataException($"SHA-256 файла {fileName} не совпадает с проверенным чекпоинтом.");
@@ -103,18 +90,6 @@ internal sealed class BanknoteRecognitionService : IDisposable {
         }
     }
 
-    // берем параметры файлов и валидации из двух проверенных состояний пилота
-    private static (BanknoteCheckpointInfo Info, int Length) GetSpecification(BanknoteCheckpoint checkpoint) =>
-        checkpoint switch {
-            BanknoteCheckpoint.Head => (new BanknoteCheckpointInfo(checkpoint, ModelName, "head", 15,
-                new DateTimeOffset(2026, 12, 5, 20, 21, 51, TimeSpan.FromHours(4)),
-                "1ecdf0d23e40635b2b375c0e91cf49872ab5ba7f274f46192e99a448615ffbab", 0.9375), 44_700_750),
-            BanknoteCheckpoint.Finetuned => (new BanknoteCheckpointInfo(checkpoint, ModelName, "finetuned", 7,
-                new DateTimeOffset(2026, 12, 5, 20, 21, 52, TimeSpan.FromHours(4)),
-                "fe2afc2faf8b724cfb3ede14fca1575246ed3ec3987ea7ac868f410fe14343a9", 1.0), 44_700_755),
-            _ => throw new ArgumentOutOfRangeException(nameof(checkpoint))
-        };
-
     // считываем один снимок файла проверенного размера перед вычислением его хеша
     private static byte[] ReadModel(string path, int length) {
         using FileStream stream = File.OpenRead(path);
@@ -129,25 +104,37 @@ internal sealed class BanknoteRecognitionService : IDisposable {
         return model;
     }
 
-    // проверяем выход и один раз вычисляем softmax со сдвигом на максимальный логит
-    private static BanknoteClassScore[] ReadScores(Mat output) {
-        if (output.Empty() || output.Dims != 2 || output.Rows != 1 || output.Cols != 2 ||
+    // сверяем форму с порядком меток и выполняем один softmax со сдвигом на максимальный логит
+    private BanknoteClassScore[] ReadScores(Mat output) {
+        var classes = Checkpoint.Model.Classes;
+        int count = classes.Count;
+        if (output.Empty() || output.Dims != 2 || output.Rows != 1 || output.Cols != count ||
             output.Type() != MatType.CV_32FC1) {
-            throw new InvalidDataException("Модель купюр должна вернуть тензор float32 формы [1,2].");
-        }
-        float fifty = output.At<float>(0, 0);
-        float hundred = output.At<float>(0, 1);
-        if (!float.IsFinite(fifty) || !float.IsFinite(hundred)) {
-            throw new InvalidDataException("Модель купюр вернула неконечные логиты.");
+            throw new InvalidDataException($"Модель купюр должна вернуть тензор float32 формы [1,{count}].");
         }
 
-        double max = Math.Max((double)fifty, hundred);
-        double fiftyWeight = Math.Exp(fifty - max);
-        double hundredWeight = Math.Exp(hundred - max);
-        double total = fiftyWeight + hundredWeight;
-        return [
-            new BanknoteClassScore("RUB_0050", fifty, fiftyWeight / total),
-            new BanknoteClassScore("RUB_0100", hundred, hundredWeight / total)
-        ];
+        float[] logits = new float[count];
+        double max = double.NegativeInfinity;
+        for (int i = 0; i < count; i++) {
+            float logit = output.At<float>(0, i);
+            if (!float.IsFinite(logit)) {
+                throw new InvalidDataException("Модель купюр вернула неконечные логиты.");
+            }
+            logits[i] = logit;
+            max = Math.Max(max, logit);
+        }
+
+        double[] weights = new double[count];
+        double total = 0;
+        for (int i = 0; i < count; i++) {
+            weights[i] = Math.Exp(logits[i] - max);
+            total += weights[i];
+        }
+
+        BanknoteClassScore[] scores = new BanknoteClassScore[count];
+        for (int i = 0; i < count; i++) {
+            scores[i] = new BanknoteClassScore(classes[i], logits[i], weights[i] / total);
+        }
+        return scores;
     }
 }
