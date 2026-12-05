@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -10,7 +11,15 @@ namespace ImageVisionApp.Services;
 internal enum BanknoteCheckpoint { Head, Finetuned }
 
 internal sealed record BanknoteCheckpointInfo(
-    BanknoteCheckpoint Id, string ModelName, string Stage, int Epoch, string FileName, string Sha256);
+    BanknoteCheckpoint Id, string ModelName, string Stage, int Epoch, DateTimeOffset ExportedAt, string Sha256,
+    double PilotValidationBalancedAccuracy) {
+    public string FileName {
+        get {
+            string timestamp = ExportedAt.ToString("yyyy-MM-dd_HH-mm", CultureInfo.InvariantCulture);
+            return $"{timestamp}_{Stage}_epoch-{Epoch}.onnx";
+        }
+    }
+}
 
 internal readonly record struct BanknoteClassScore(string Label, float Logit, double Probability);
 
@@ -22,20 +31,17 @@ internal sealed class BanknoteRecognitionService : IDisposable {
 
     public BanknoteCheckpointInfo Checkpoint { get; }
 
+    // возвращаем сведения об эталонном чекпоинте без чтения локальных весов
+    public static BanknoteCheckpointInfo DescribeCheckpoint(BanknoteCheckpoint checkpoint) => GetSpecification(checkpoint).Info;
+
     // открываем одно выбранное состояние ResNet-18 из переданного каталога
     public BanknoteRecognitionService(string modelDirectory, BanknoteCheckpoint checkpoint) {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
-        (string stage, int epoch, int length, string expectedHash) = checkpoint switch {
-            BanknoteCheckpoint.Head => ("head", 15, 44_700_750,
-                "1ecdf0d23e40635b2b375c0e91cf49872ab5ba7f274f46192e99a448615ffbab"),
-            BanknoteCheckpoint.Finetuned => ("finetuned", 7, 44_700_755,
-                "fe2afc2faf8b724cfb3ede14fca1575246ed3ec3987ea7ac868f410fe14343a9"),
-            _ => throw new ArgumentOutOfRangeException(nameof(checkpoint))
-        };
-        string fileName = stage + ".onnx";
+        var (info, length) = GetSpecification(checkpoint);
+        string fileName = info.FileName;
         byte[] model = ReadModel(Path.Combine(modelDirectory, fileName), length);
         string hash = Convert.ToHexStringLower(SHA256.HashData(model));
-        if (!string.Equals(hash, expectedHash, StringComparison.Ordinal)) {
+        if (!string.Equals(hash, info.Sha256, StringComparison.Ordinal)) {
             throw new InvalidDataException($"SHA-256 файла {fileName} не совпадает с проверенным чекпоинтом.");
         }
 
@@ -55,7 +61,7 @@ internal sealed class BanknoteRecognitionService : IDisposable {
             throw new InvalidOperationException($"Не удалось загрузить чекпоинт {fileName} на CPU.", error);
         }
 
-        Checkpoint = new BanknoteCheckpointInfo(checkpoint, ModelName, stage, epoch, fileName, hash);
+        Checkpoint = info with { Sha256 = hash };
     }
 
     // готовим вход модели из исходных байтов снимка тем же способом, что и для отдельной проверки
@@ -96,6 +102,18 @@ internal sealed class BanknoteRecognitionService : IDisposable {
             network.Dispose();
         }
     }
+
+    // берем параметры файлов и валидации из двух проверенных состояний пилота
+    private static (BanknoteCheckpointInfo Info, int Length) GetSpecification(BanknoteCheckpoint checkpoint) =>
+        checkpoint switch {
+            BanknoteCheckpoint.Head => (new BanknoteCheckpointInfo(checkpoint, ModelName, "head", 15,
+                new DateTimeOffset(2026, 12, 5, 20, 21, 51, TimeSpan.FromHours(4)),
+                "1ecdf0d23e40635b2b375c0e91cf49872ab5ba7f274f46192e99a448615ffbab", 0.9375), 44_700_750),
+            BanknoteCheckpoint.Finetuned => (new BanknoteCheckpointInfo(checkpoint, ModelName, "finetuned", 7,
+                new DateTimeOffset(2026, 12, 5, 20, 21, 52, TimeSpan.FromHours(4)),
+                "fe2afc2faf8b724cfb3ede14fca1575246ed3ec3987ea7ac868f410fe14343a9", 1.0), 44_700_755),
+            _ => throw new ArgumentOutOfRangeException(nameof(checkpoint))
+        };
 
     // считываем один снимок файла проверенного размера перед вычислением его хеша
     private static byte[] ReadModel(string path, int length) {

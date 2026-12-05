@@ -14,7 +14,7 @@ using Avalonia.Platform.Storage;
 
 namespace ImageVisionApp.Views;
 
-internal sealed class BanknoteRecognitionView : UserControl {
+internal sealed partial class BanknoteRecognitionView : UserControl {
     private readonly Window owner;
     private readonly Button open = new() {
         Content = "Открыть изображение…", HorizontalAlignment = HorizontalAlignment.Left
@@ -40,6 +40,7 @@ internal sealed class BanknoteRecognitionView : UserControl {
         this.owner = owner;
         owner.Closed += (_, _) => ReleasePhoto();
         open.Click += async (_, _) => await PickPhotoAsync();
+        ConfigureRecognition();
         AutomationProperties.SetName(photoPreview, "Предпросмотр фото купюры");
         Grid toolbar = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { open, back } };
         Grid.SetColumn(back, 1);
@@ -82,7 +83,8 @@ internal sealed class BanknoteRecognitionView : UserControl {
 
             IStorageFile file = files[0];
             string name = file.Name;
-            candidate = await LoadPhotoPreviewAsync(file, load.Token);
+            var loaded = await LoadPhotoPreviewAsync(file, load.Token);
+            candidate = loaded.Preview;
             if (ownerClosed) {
                 return;
             }
@@ -94,6 +96,9 @@ internal sealed class BanknoteRecognitionView : UserControl {
             photoFileName.IsVisible = true;
             emptyPhoto.IsVisible = false;
             photoStatus.IsVisible = false;
+            photoBytes = loaded.EncodedPhoto;
+            InvalidateRecognition();
+            RefreshCheckpoints();
             previous?.Dispose();
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) {
@@ -118,31 +123,37 @@ internal sealed class BanknoteRecognitionView : UserControl {
     }
 
     // дочитываем поток выбора и декодируем весь снимок вне потока интерфейса
-    private static async Task<Bitmap> LoadPhotoPreviewAsync(IStorageFile file, CancellationToken token) {
+    private static async Task<(byte[] EncodedPhoto, Bitmap Preview)> LoadPhotoPreviewAsync(IStorageFile file, CancellationToken token) {
         using MemoryStream bytes = new();
         await using (Stream source = await file.OpenReadAsync()) {
             await source.CopyToAsync(bytes, token);
         }
-        bytes.Position = 0;
-        return await Task.Run(() => new Bitmap(bytes), token);
+        byte[] encodedPhoto = bytes.ToArray();
+        Bitmap preview = await Task.Run(() => {
+            using MemoryStream source = new(encodedPhoto, writable: false);
+            return new Bitmap(source);
+        }, token);
+        return (encodedPhoto, preview);
     }
 
     // отменяем чтение и освобождаем снимок только при закрытии всего окна
     private void ReleasePhoto() {
         ownerClosed = true;
         photoLoad?.Cancel();
+        recognitionRun?.Cancel();
+        photoBytes = null;
         Bitmap? previous = photoPreview.Source as Bitmap;
         photoPreview.Source = null;
         previous?.Dispose();
     }
 
-    // показываем места для выбранного состояния модели и трех независимых списков оценок
-    private static Border CreateClassificationCard() {
+    // размещаем выбор модели и три независимых списка оценок рядом с предпросмотром
+    private Border CreateClassificationCard() {
         Grid configuration = new() {
-            ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8, MinWidth = 224,
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8, MinWidth = 224,
             Children = {
-                CreateConfigurationField("Модель", "Не выбрана", column: 0),
-                CreateConfigurationField("Чекпоинт", "Не выбран", column: 1)
+                CreateConfigurationField("Модель", modelSelector, column: 0),
+                CreateConfigurationField("Чекпоинт", checkpointSelector, column: 1)
             }
         };
         // переносим оба поля одной группой, когда заголовок и поля не помещаются в строку
@@ -157,9 +168,9 @@ internal sealed class BanknoteRecognitionView : UserControl {
             }
         };
         Grid results = new() { ColumnDefinitions = new ColumnDefinitions("*,*,*"), ColumnSpacing = 8 };
-        results.Children.Add(CreateResultColumn("Валюта", column: 0));
-        results.Children.Add(CreateResultColumn("Номинал", column: 1));
-        results.Children.Add(CreateResultColumn("Версия дизайна", column: 2));
+        results.Children.Add(CreateResultColumn("Валюта", currencyScores, column: 0));
+        results.Children.Add(CreateResultColumn("Номинал", denominationScores, column: 1));
+        results.Children.Add(CreateResultColumn("Версия дизайна", designResult, column: 2));
 
         return CreateCard(new ScrollViewer {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -170,20 +181,18 @@ internal sealed class BanknoteRecognitionView : UserControl {
                     header,
                     new TextBlock { Text = "Результат распознавания", FontWeight = FontWeight.SemiBold },
                     results,
+                    resultSummary,
                     new Expander {
                         Header = "Сведения о модели", HorizontalAlignment = HorizontalAlignment.Stretch,
-                        Content = new TextBlock { Text = "Модель и чекпоинт не выбраны.", TextWrapping = TextWrapping.Wrap }
+                        Content = modelDetails
                     }
                 }
             }
         });
     }
 
-    // оставляем нейтральное состояние селектора до подключения данных модели
-    private static StackPanel CreateConfigurationField(string label, string placeholder, int column) {
-        ComboBox selector = new() {
-            PlaceholderText = placeholder, IsEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch
-        };
+    // сохраняем видимую подпись и имя для клавиатурного и экранного доступа к выбору
+    private static StackPanel CreateConfigurationField(string label, ComboBox selector, int column) {
         AutomationProperties.SetName(selector, label);
         StackPanel field = new() {
             Spacing = 4, Children = { new TextBlock { Text = label }, selector }
@@ -192,12 +201,18 @@ internal sealed class BanknoteRecognitionView : UserControl {
         return field;
     }
 
-    // резервируем одинаковое место для результатов каждого признака
-    private static Border CreateResultColumn(string label, int column) {
+    // выстраиваем подпись и оценки каждого признака в отдельной колонке
+    private static Border CreateResultColumn(string label, Control values, int column) {
         Border result = new() {
             Padding = new Thickness(8), MinHeight = 62, BorderBrush = Brushes.Gray,
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
-            Child = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold }
+            Child = new StackPanel {
+                Spacing = 8,
+                Children = {
+                    new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold },
+                    values
+                }
+            }
         };
         Grid.SetColumn(result, column);
         return result;
@@ -210,10 +225,9 @@ internal sealed class BanknoteRecognitionView : UserControl {
             VerticalAlignment = VerticalAlignment.Center
         };
         CheckBox autoRecognize = new() {
-            Content = "Автораспознавание", IsChecked = false, IsEnabled = false,
+            Name = "BanknoteAutoRecognition", Content = "Автораспознавание", IsChecked = false, IsEnabled = false,
             VerticalAlignment = VerticalAlignment.Center
         };
-        Button recognize = new() { Content = "Распознать", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         Grid header = new() {
             ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8,
             Children = { title, autoRecognize, recognize }
@@ -225,12 +239,14 @@ internal sealed class BanknoteRecognitionView : UserControl {
         header.Margin = new Thickness(0, 0, 0, 12);
         photoFileName.Margin = new Thickness(0, 8, 0, 0);
         photoStatus.Margin = new Thickness(0, 4, 0, 0);
+        StackPanel feedback = new() {
+            Children = { photoFileName, photoStatus, recognitionStatus, recognitionError }
+        };
         Grid photo = new() {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"), Children = { header, preview, photoFileName, photoStatus }
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { header, preview, feedback }
         };
         Grid.SetRow(preview, 1);
-        Grid.SetRow(photoFileName, 2);
-        Grid.SetRow(photoStatus, 3);
+        Grid.SetRow(feedback, 2);
         return CreateCard(photo);
     }
 

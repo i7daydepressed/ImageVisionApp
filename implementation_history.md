@@ -7,7 +7,7 @@
 - `FaceVideoWork` получает оригинал общего кадра. `PreviewCoordinator` связывает результат с этим кадром в подготовленном и строгом режимах. `FaceOverlayRenderer` применяет подписи, цвета и подсветку при показе и сохранении. `VideoExportPlan` фиксирует выбранный вид, настройки и снимок базы для полного экспорта. [FaceVideoWork.cs](Services/FaceVideoWork.cs) · [PreviewCoordinator.cs](Services/PreviewCoordinator.cs) · [FaceOverlayRenderer.cs](Services/FaceOverlayRenderer.cs) · [VideoExportPlan.cs](Services/VideoExportPlan.cs)
 - `FaceCameraSession` предоставляет свежие кадры отдельного сеанса. По команде «Сохранить кадр» `FaceRecognitionView` копирует показанную подложку и останавливает захват, после чего `MainWindow` открывает копию через `MainViewModel.LoadImage()`. Для прежнего документа действует подтверждение замены, а PNG записывается отдельной командой. [FaceCameraSession.cs](Services/FaceCameraSession.cs) · [FaceRecognitionView.Camera.cs](Views/FaceRecognitionView.Camera.cs) · [MainWindow.Actions.cs](Views/MainWindow.Actions.cs)
 
-[Итог проверок ЛР5](IVA_v0.5.0_package_plan.md#итог-проверок-лр5) · [Рабочее ТЗ](IVA_v0.5.0_TZ.md)
+[Итог проверок ЛР5](docs/v0.5.0/IVA_v0.5.0_package_plan.md#итог-проверок-лр5) · [Рабочее ТЗ](docs/v0.5.0/IVA_v0.5.0_TZ.md)
 
 ## Версия 0.4.0
 
