@@ -47,6 +47,13 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         owner.Closed += (_, _) => ReleasePhoto();
         open.Click += async (_, _) => await PickPhotoAsync();
         ConfigureRecognition();
+        if (owner is MainWindow main) {
+            main.StartupModelsUpdated += () => {
+                if (IsEffectivelyVisible) {
+                    RefreshAndStartPendingRecognition();
+                }
+            };
+        }
         AutomationProperties.SetName(photoPreview, "Предпросмотр фото купюры");
         Grid toolbar = new() { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { open, back } };
         Grid.SetColumn(back, 1);

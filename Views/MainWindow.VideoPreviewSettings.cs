@@ -354,7 +354,7 @@ public partial class MainWindow {
                     Content = new StackPanel {
                         Spacing = 12,
                         Children = {
-                            BuildDinoSetupSection(dialog),
+                            BuildModelSettingsCards(dialog),
                             BuildPreviewSettingsCard("Режим предпросмотра", modeCard),
                             BuildPreviewSettingsCard("Управление воспроизведением", playback),
                             BuildPreviewSettingsCard("Производительность · Редактирование", performance),

@@ -33,6 +33,7 @@ public partial class MainWindow : Window {
         MinHeight = 600;
         Content = CreateLayout();
         DataContextChanged += MainWindow_OnDataContextChanged;
+        Opened += CheckModelsOnOpened;
         Closing += ConfirmFacesClose;
         Closed += (_, _) => {
             mediaWindowClosed = true;
