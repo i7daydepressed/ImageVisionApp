@@ -8,8 +8,8 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     exit 1
 fi
 
-if (( $# > 2 )); then
-    printf '%s\n' 'Укажи путь .app и, при необходимости, папку подготовленного комплекта весов.' >&2
+if (( $# > 3 )); then
+    printf '%s\n' 'Укажи путь .app, затем папки с комплектами купюр и лиц, если они подготовлены отдельно.' >&2
     exit 1
 fi
 app="${1:-"$repo/artifacts/macos/ImageVisionApp.app"}"
@@ -31,6 +31,15 @@ if [[ -n "$banknote_stage" ]]; then
         printf '%s\n' 'В папке подготовленного комплекта нужен catalog.json.' >&2
         exit 1
     fi
+fi
+
+face_sources="$repo/face-models"
+face_stage="${3:-"$face_sources"}"
+face_weights=(face_detection_yunet_2023mar.onnx face_recognition_sface_2021dec.onnx)
+if [[ "${IMAGEVISIONAPP_ALLOW_INCOMPLETE_MODELS:-0}" != 1 && ( -n "$banknote_stage" || -n "${3:-}" ) &&
+      ( ! -f "$face_stage/${face_weights[0]}" || ! -f "$face_stage/${face_weights[1]}" ) ]]; then
+    printf '%s\n' 'Для готового комплекта укажи папку с файлами YuNet и SFace.' >&2
+    exit 1
 fi
 
 parent="$(dirname "$app")"
@@ -70,7 +79,7 @@ dotnet publish "$repo/ImageVisionApp.csproj" -c Release -r osx-arm64 --self-cont
 xcrun clang -arch arm64 -dynamiclib -fobjc-arc -framework Foundation -framework AVFoundation \
     "$platform_dir/CameraAuthorization.m" -o "$macos/libImageVisionCameraAuth.dylib"
 cp "$platform_dir/Info.plist" "$staged_app/Contents/Info.plist"
-# комплект весов указывают явно, обычная сборка берет только документацию, каталог и скрипт
+# публикуем ресурсы до подписи, без отдельного комплекта банкнот кладем только каталог и инструкции
 resources="$staged_app/Contents/Resources"
 banknote_resources="$resources/banknote-models"
 detector_resources="$resources/integration/banknote-detector"
@@ -88,6 +97,17 @@ if [[ -n "$banknote_stage" ]]; then
         cp "$file" "$destination"
     done <"$stage/banknote-onnx-files"
 fi
+
+face_resources="$resources/face-models"
+mkdir -p "$face_resources"
+cp "$face_sources/README.md" "$face_sources/SHA256SUMS" \
+    "$face_sources/YuNet-LICENSE.txt" "$face_sources/SFace-LICENSE.txt" "$face_resources/"
+for model in "${face_weights[@]}"; do
+    if [[ -f "$face_stage/$model" ]]; then
+        cp "$face_stage/$model" "$face_resources/"
+        (cd "$face_resources" && awk -v name="$model" '$2 == name' SHA256SUMS | shasum -a 256 -c -)
+    fi
+done
 
 codesign --force --deep --sign - "$staged_app"
 codesign --force --sign - --entitlements "$platform_dir/Camera.entitlements" "$staged_app"

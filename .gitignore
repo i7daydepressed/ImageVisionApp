@@ -63,12 +63,20 @@ artifacts/
 
 # Локальная база лиц
 /face-data/
-/face-models/
+/face-models/*
+!/face-models/README.md
+!/face-models/SHA256SUMS
+!/face-models/YuNet-LICENSE.txt
+!/face-models/SFace-LICENSE.txt
+!/face-models/face_detection_yunet_2023mar.onnx
+!/face-models/face_recognition_sface_2021dec.onnx
 
-# Локальные веса купюр и окружение детектора
+# Итоговые веса купюр, локальные пилоты и окружение DINO
 /banknote-models/*
 !/banknote-models/README.md
 !/banknote-models/catalog.json
+!/banknote-models/2026-12-06_14-58_seed-6019_dino7_improvement-2_pair-4_design-4.onnx
+!/banknote-models/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx
 !/banknote-models/grounding-dino/
 /banknote-models/grounding-dino/*
 !/banknote-models/grounding-dino/README.md

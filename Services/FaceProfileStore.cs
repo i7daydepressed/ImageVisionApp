@@ -26,26 +26,45 @@ internal sealed class FaceProfileStore {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    private readonly string checkoutRoot;
+    private readonly string root;
+    private readonly bool useCheckout;
     private readonly string directory;
     private readonly string databasePath;
     private readonly string lockPath;
 
-    // проверяем явный корень проекта и запоминаем абсолютный путь базы
-    public FaceProfileStore(string checkoutRoot) {
+    // для существующей базы по-прежнему нужен подтвержденный корень рабочей копии
+    public FaceProfileStore(string checkoutRoot) : this(ValidateCheckoutRoot(checkoutRoot), useCheckout: true) {
+    }
+
+    private FaceProfileStore(string root, bool useCheckout) {
+        this.root = root;
+        this.useCheckout = useCheckout;
+        directory = Path.Combine(root, "face-data");
+        databasePath = Path.Combine(directory, "profiles.json");
+        lockPath = Path.Combine(directory, "profiles.lock");
+    }
+
+    // для запуска из архива создаем базу только внутри пользовательской папки приложения
+    internal static FaceProfileStore ForApplicationDirectory(string applicationDirectory) {
+        ArgumentException.ThrowIfNullOrWhiteSpace(applicationDirectory);
+        if (!Path.IsPathFullyQualified(applicationDirectory)) {
+            throw new ArgumentException("Путь к пользовательской папке ImageVisionApp должен быть абсолютным.",
+                nameof(applicationDirectory));
+        }
+        return new FaceProfileStore(Path.GetFullPath(applicationDirectory), useCheckout: false);
+    }
+
+    // принимаем только абсолютный существующий checkout с прежними маркерами
+    private static string ValidateCheckoutRoot(string checkoutRoot) {
         ArgumentException.ThrowIfNullOrWhiteSpace(checkoutRoot);
         if (!Path.IsPathFullyQualified(checkoutRoot)) {
             throw new ArgumentException("Путь к рабочей копии ImageVisionApp должен быть абсолютным.", nameof(checkoutRoot));
         }
-
-        this.checkoutRoot = Path.GetFullPath(checkoutRoot);
-        if (!IsCheckoutRoot(this.checkoutRoot)) {
+        string fullPath = Path.GetFullPath(checkoutRoot);
+        if (!IsCheckoutRoot(fullPath)) {
             throw new ArgumentException("В рабочей копии ImageVisionApp должны быть ImageVisionApp.csproj и .git.", nameof(checkoutRoot));
         }
-
-        directory = Path.Combine(this.checkoutRoot, "face-data");
-        databasePath = Path.Combine(directory, "profiles.json");
-        lockPath = Path.Combine(directory, "profiles.lock");
+        return fullPath;
     }
 
     // читаем и проверяем один снимок файла, на пустом старте папку не создаем
@@ -141,10 +160,15 @@ internal sealed class FaceProfileStore {
         return result;
     }
 
-    // проверяем рабочую копию и прямые пути перед чтением или созданием папки
+    // проверяем выбранный корень и прямые пути перед чтением или созданием папки
     private void CheckStoragePaths() {
-        if (!IsCheckoutRoot(checkoutRoot)) {
-            throw new IOException("Рабочая копия ImageVisionApp недоступна или в ней нет маркеров проекта.");
+        if (useCheckout) {
+            if (!IsCheckoutRoot(root)) {
+                throw new IOException("Рабочая копия ImageVisionApp недоступна или в ней нет маркеров проекта.");
+            }
+        }
+        else {
+            CheckStorageEntry(new DirectoryInfo(root), isDirectory: true);
         }
         CheckStorageEntry(new DirectoryInfo(directory), isDirectory: true);
         CheckStorageEntry(new FileInfo(databasePath), isDirectory: false);

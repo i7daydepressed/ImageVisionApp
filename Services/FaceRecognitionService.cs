@@ -19,8 +19,7 @@ internal sealed record FaceRecognitionFrame(FaceImage Image, IReadOnlyList<Recog
 internal sealed record FaceRecognitionSource(FaceWorkspacePaths Paths, IReadOnlyList<FaceProfile>? Catalogue, string? ProfileError) {
     // читаем полный каталог один раз, а при ошибке оставляем данные для запуска YuNet
     public static FaceRecognitionSource Read(FaceRecognitionMode mode) {
-        FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
-            Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable));
+        FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve();
         if (mode == FaceRecognitionMode.DetectOnly) {
             return new(paths, null, null);
         }
@@ -34,8 +33,7 @@ internal sealed record FaceRecognitionSource(FaceWorkspacePaths Paths, IReadOnly
 
     // для списка настроек получаем снимок без моделей и передаем ошибку чтения
     internal static IReadOnlyList<FaceProfile> LoadCatalogue() {
-        FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
-            Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable));
+        FaceWorkspacePaths paths = FaceWorkspacePaths.Resolve();
         return ReadCatalogue(paths);
     }
 
@@ -56,7 +54,7 @@ internal sealed record FaceRecognitionSource(FaceWorkspacePaths Paths, IReadOnly
     // проверяем схему и отделяем ошибку доступа к каталогу от ошибок моделей
     private static IReadOnlyList<FaceProfile> ReadCatalogue(FaceWorkspacePaths paths) {
         try {
-            return new FaceProfileStore(paths.CheckoutRoot).Load();
+            return paths.CreateProfileStore().Load();
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException) {
             throw new InvalidOperationException($"База лиц недоступна. {error.Message}", error);

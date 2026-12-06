@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "releaseCheckpointIds": ["Dino7Improvement26019", "Dino7Improvement36019"],
   "checkpoints": [
     {
       "id": "Head",
@@ -177,6 +178,21 @@
       "path": "2026-12-06_14-58_seed-6019_dino7_improvement-2_pair-4_design-4.onnx",
       "byteLength": 44763466,
       "sha256": "8916e5933d52a0273c2df693b884f5ac49a6fdf58beba9d7bd580adb4c30f10c",
+      "validationMetric": "Макроусреднённая полнота по группам для пар «валюта и номинал» на валидационной выборке",
+      "validationValue": 0.9987212276214833,
+      "designEpoch": 4,
+      "preliminarySearchByDefault": true
+    },
+    {
+      "id": "Dino7Improvement36019",
+      "profile": "resnet18-23-design-dino7",
+      "displayName": "Улучшение 3 · 6019",
+      "stage": "номинал / дизайн · DINO +7% · целевое дообучение layer3, layer4 и выходных слоёв",
+      "epoch": 4,
+      "exportedAt": "2026-12-06T16:04:47+04:00",
+      "path": "2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx",
+      "byteLength": 44763466,
+      "sha256": "b264fab413f9714cf66587997e7860baf06fe2c15172330f21076bbd5a0468af",
       "validationMetric": "Макроусреднённая полнота по группам для пар «валюта и номинал» на валидационной выборке",
       "validationValue": 0.9987212276214833,
       "designEpoch": 4,

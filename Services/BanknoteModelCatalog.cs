@@ -25,14 +25,14 @@ internal static class BanknoteModelCatalog {
     private const string RussianRuble = "Российский рубль";
     private const string SovietRuble = "Советский рубль";
     private const string BelarusianRuble = "Белорусский рубль";
-    private const string CatalogFile = "catalog.json";
+    internal const string CatalogFile = "catalog.json";
     private static readonly JsonSerializerOptions CatalogOptions = new() {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true
     };
 
-    private sealed record CatalogDocument(int Version, CatalogEntry[] Checkpoints);
+    private sealed record CatalogDocument(int Version, CatalogEntry[] Checkpoints, string[]? ReleaseCheckpointIds = null);
 
     private sealed record CatalogEntry(
         string Id, string Profile, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
@@ -92,8 +92,50 @@ internal static class BanknoteModelCatalog {
         Purpose = "Распознавание валюты, номинала и дизайна. Обучена на вырезках Grounding DINO с запасом 7%."
     };
 
-    // читаем снимок каталога, а порядок выходов ResNet выбираем по проверенному профилю
+    // показываем выпущенные чекпоинты первыми, локальные пилоты сохраняют порядок каталога
     public static IReadOnlyList<BanknoteCheckpointInfo> Read(string modelDirectory) {
+        IReadOnlyList<BanknoteCheckpointInfo> checkpoints = Read(modelDirectory, out string[]? releaseIds);
+        if (releaseIds is null) {
+            return checkpoints;
+        }
+        IReadOnlyList<BanknoteCheckpointInfo> release = SelectRelease(checkpoints, releaseIds);
+        return release.Concat(checkpoints.Where(checkpoint => !release.Contains(checkpoint))).ToArray();
+    }
+
+    public static IReadOnlyList<BanknoteCheckpointInfo> ReadRelease(string modelDirectory) =>
+        ReadRelease(modelDirectory, checkpoint => File.Exists(Path.Combine(modelDirectory, checkpoint.RelativePath)));
+
+    // старые каталоги могли предоставить загрузки или только уже размещенные локальные файлы
+    internal static IReadOnlyList<BanknoteCheckpointInfo> ReadRelease(string modelDirectory,
+        Func<BanknoteCheckpointInfo, bool> hasLocalFile) {
+        IReadOnlyList<BanknoteCheckpointInfo> checkpoints = Read(modelDirectory, out string[]? releaseIds);
+        if (releaseIds is null) {
+            BanknoteCheckpointInfo[] downloadable = checkpoints.Where(checkpoint => checkpoint.DownloadUri is not null).ToArray();
+            return downloadable.Length > 0 ? downloadable : checkpoints.Where(hasLocalFile).ToArray();
+        }
+        return SelectRelease(checkpoints, releaseIds);
+    }
+
+    private static IReadOnlyList<BanknoteCheckpointInfo> SelectRelease(
+        IReadOnlyList<BanknoteCheckpointInfo> checkpoints, string[] releaseIds) {
+        if (releaseIds.Length == 0) {
+            throw new InvalidOperationException($"Список releaseCheckpointIds в {CatalogFile} пуст.");
+        }
+
+        var byId = checkpoints.ToDictionary(checkpoint => checkpoint.Id, StringComparer.OrdinalIgnoreCase);
+        List<BanknoteCheckpointInfo> release = new(releaseIds.Length);
+        foreach (string id in releaseIds) {
+            if (string.IsNullOrWhiteSpace(id) || !byId.Remove(id, out BanknoteCheckpointInfo? checkpoint)) {
+                throw new InvalidOperationException(
+                    $"Чекпоинт выпуска «{id}» отсутствует в {CatalogFile} или повторяется в releaseCheckpointIds.");
+            }
+            release.Add(checkpoint);
+        }
+        return release;
+    }
+
+    // читаем снимок каталога, а порядок выходов ResNet выбираем по проверенному профилю
+    private static IReadOnlyList<BanknoteCheckpointInfo> Read(string modelDirectory, out string[]? releaseIds) {
         CatalogDocument? catalog;
         try {
             using FileStream stream = File.OpenRead(Path.Combine(modelDirectory, CatalogFile));
@@ -107,6 +149,7 @@ internal static class BanknoteModelCatalog {
             throw new InvalidOperationException($"Не поддерживается версия banknote-models/{CatalogFile}. Ожидается версия 1.");
         }
 
+        releaseIds = catalog.ReleaseCheckpointIds;
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var checkpoints = new List<BanknoteCheckpointInfo>(catalog.Checkpoints.Length);

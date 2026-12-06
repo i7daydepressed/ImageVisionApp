@@ -20,6 +20,7 @@ internal sealed record BanknoteWorkspacePaths(string ResourceRoot, string UserMo
     public string ModelsDirectory => Path.Combine(ResourceRoot, "banknote-models");
     public BanknoteDinoPaths UserDinoPaths => new(Path.Combine(UserModelsDirectory, "grounding-dino"), DinoScript);
     private string DinoScript => Path.Combine(ResourceRoot, "integration", "banknote-detector", "detect.py");
+    private string? SourceRoot { get; init; }
 
     public string? ModelsSetupGuidePath => FindGuide("README.md");
     public string? DinoSetupGuidePath => FindGuide("grounding-dino/README.md");
@@ -30,38 +31,43 @@ internal sealed record BanknoteWorkspacePaths(string ResourceRoot, string UserMo
     }
 
     private readonly record struct CheckpointFile(long Length, DateTime LastWriteTimeUtc, DateTime CreationTimeUtc,
-        string ExpectedSha256);
+        string PhysicalPath, string ExpectedSha256);
     private static readonly ConcurrentDictionary<string, (CheckpointFile File, bool IsValid)> VerifiedFiles = new();
 
     // предпочитаем исправный встроенный файл, а замену скачиваем в папку пользователя
-    public string? FindCheckpointDirectory(BanknoteCheckpointInfo checkpoint) {
-        if (HasCheckpointFile(ModelsDirectory, checkpoint)) {
+    public string? FindCheckpointDirectory(BanknoteCheckpointInfo checkpoint, bool verify = false) {
+        if (HasCheckpointFile(ModelsDirectory, checkpoint, verify)) {
             return ModelsDirectory;
         }
-        return HasCheckpointFile(UserModelsDirectory, checkpoint) ? UserModelsDirectory : null;
+        return HasCheckpointFile(UserModelsDirectory, checkpoint, verify) ? UserModelsDirectory : null;
     }
 
-    // проверяем доступные для скачивания файлы и переиспользуем проверку, пока файл не изменился
-    private static bool HasCheckpointFile(string directory, BanknoteCheckpointInfo checkpoint) {
+    // подготовка выпуска проверяет SHA даже без URL, экран сохраняет прежнее поведение
+    private static bool HasCheckpointFile(string directory, BanknoteCheckpointInfo checkpoint, bool verify) {
         string path = Path.Combine(directory, checkpoint.RelativePath);
-        if (checkpoint.DownloadUri is null) {
+        if (!verify && checkpoint.DownloadUri is null) {
             return File.Exists(path);
         }
 
         try {
             FileInfo info = new(path);
+            if (info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target) {
+                info = target;
+            }
             if (!info.Exists || info.Length != checkpoint.ByteLength) {
                 VerifiedFiles.TryRemove(path, out _);
                 return false;
             }
 
-            var file = new CheckpointFile(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc, checkpoint.Sha256);
-            if (VerifiedFiles.TryGetValue(path, out var verified) && verified.File == file) {
+            var file = new CheckpointFile(info.Length, info.LastWriteTimeUtc, info.CreationTimeUtc,
+                info.FullName, checkpoint.Sha256);
+            if (!verify && VerifiedFiles.TryGetValue(path, out var verified) && verified.File == file) {
                 return verified.IsValid;
             }
 
-            using FileStream stream = File.OpenRead(path);
-            bool isValid = Convert.ToHexStringLower(SHA256.HashData(stream)) == checkpoint.Sha256;
+            using FileStream stream = File.OpenRead(info.FullName);
+            bool isValid = stream.Length == checkpoint.ByteLength &&
+                Convert.ToHexStringLower(SHA256.HashData(stream)) == checkpoint.Sha256;
             VerifiedFiles[path] = (file, isValid);
             return isValid;
         }
@@ -78,7 +84,14 @@ internal sealed record BanknoteWorkspacePaths(string ResourceRoot, string UserMo
             return local;
         }
         var project = new BanknoteDinoPaths(Path.Combine(ModelsDirectory, "grounding-dino"), DinoScript);
-        return project.HasLocalFiles ? project : null;
+        if (project.HasLocalFiles) {
+            return project;
+        }
+        if (SourceRoot is not { } root) {
+            return null;
+        }
+        var source = new BanknoteDinoPaths(Path.Combine(root, "banknote-models", "grounding-dino"), DinoScript);
+        return source.HasLocalFiles ? source : null;
     }
 
     public static BanknoteWorkspacePaths Resolve() {
@@ -96,7 +109,9 @@ internal sealed record BanknoteWorkspacePaths(string ResourceRoot, string UserMo
         DirectoryInfo start = new(executableDirectory);
         if (start.Name == "MacOS" && start.Parent is { Name: "Contents", Parent: { } bundle } contents &&
             bundle.Name.EndsWith(".app", StringComparison.OrdinalIgnoreCase)) {
-            return new BanknoteWorkspacePaths(Path.Combine(contents.FullName, "Resources"), userModelsDirectory);
+            return new BanknoteWorkspacePaths(Path.Combine(contents.FullName, "Resources"), userModelsDirectory) {
+                SourceRoot = FindSourceRoot(bundle.Parent)
+            };
         }
 
         if (configuredRoot is not null) {
@@ -107,13 +122,19 @@ internal sealed record BanknoteWorkspacePaths(string ResourceRoot, string UserMo
             return new BanknoteWorkspacePaths(Path.GetFullPath(configuredRoot), userModelsDirectory);
         }
 
+        if (FindSourceRoot(start) is { } sourceRoot) {
+            return new BanknoteWorkspacePaths(sourceRoot, userModelsDirectory);
+        }
+        throw new InvalidOperationException("Не найдены ресурсы приложения или папка исходников ImageVisionApp.");
+    }
+
+    private static string? FindSourceRoot(DirectoryInfo? start) {
         for (DirectoryInfo? directory = start; directory is not null; directory = directory.Parent) {
             if (IsSourceRoot(directory.FullName)) {
-                return new BanknoteWorkspacePaths(directory.FullName, userModelsDirectory);
+                return directory.FullName;
             }
         }
-
-        throw new InvalidOperationException("Не найдены ресурсы приложения или папка исходников ImageVisionApp.");
+        return null;
     }
 
     private static bool IsSourceRoot(string directory) =>

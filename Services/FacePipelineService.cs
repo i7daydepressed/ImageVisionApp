@@ -18,8 +18,6 @@ internal sealed class FacePipelineService : IDisposable {
     internal const int MaximumDetections = 5000;
     private const int AlignedSize = 112;
     private const int EmbeddingLength = 128;
-    private const string YuNetHash = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
-    private const string SFaceHash = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79";
 
     private readonly object gate = new();
     private readonly object sessionKey = new();
@@ -29,8 +27,8 @@ internal sealed class FacePipelineService : IDisposable {
 
     // загружаем SFace только для конвейера, который извлекает признаки
     public FacePipelineService(string yuNetPath, string? sFacePath = null) {
-        byte[] yuNet = ReadVerifiedModel("YuNet", yuNetPath, 232589, YuNetHash);
-        byte[]? sFace = sFacePath is null ? null : ReadVerifiedModel("SFace", sFacePath, 38696353, SFaceHash);
+        byte[] yuNet = ReadVerifiedModel(FaceModelInstaller.YuNet, yuNetPath);
+        byte[]? sFace = sFacePath is null ? null : ReadVerifiedModel(FaceModelInstaller.SFace, sFacePath);
 
         FaceDetectorYN? loadedDetector = null;
         Net? loadedRecognizer = null;
@@ -261,27 +259,27 @@ internal sealed class FacePipelineService : IDisposable {
     }
 
     // проверяем размер и SHA-256 тех же байтов, которые получит OpenCV
-    private static byte[] ReadVerifiedModel(string name, string path, int bytes, string sha256) {
+    private static byte[] ReadVerifiedModel(FaceModelArtifact model, string path) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         string fullPath = Path.GetFullPath(path);
         try {
             using FileStream stream = File.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (stream.Length != bytes) {
-                throw new InvalidDataException($"Размер модели {name} не совпадает с проверенным ONNX: {fullPath}");
+            if (stream.Length != model.ByteLength) {
+                throw new InvalidDataException($"Размер модели {model.Name} не совпадает с проверенным ONNX: {fullPath}");
             }
-            byte[] data = new byte[bytes];
+            byte[] data = new byte[model.ByteLength];
             stream.ReadExactly(data);
             if (stream.ReadByte() != -1 ||
-                !Convert.ToHexString(SHA256.HashData(data)).Equals(sha256, StringComparison.OrdinalIgnoreCase)) {
-                throw new InvalidDataException($"Размер или SHA-256 модели {name} не совпадает с проверенным ONNX: {fullPath}");
+                !Convert.ToHexString(SHA256.HashData(data)).Equals(model.Sha256, StringComparison.OrdinalIgnoreCase)) {
+                throw new InvalidDataException($"Размер или SHA-256 модели {model.Name} не совпадает с проверенным ONNX: {fullPath}");
             }
             return data;
         }
         catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException) {
-            throw new FileNotFoundException($"Файл модели {name} отсутствует: {fullPath}", fullPath, error);
+            throw new FileNotFoundException($"Файл модели {model.Name} отсутствует: {fullPath}", fullPath, error);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
-            throw new IOException($"Не удалось открыть файл модели {name}: {fullPath}", error);
+            throw new IOException($"Не удалось открыть файл модели {model.Name}: {fullPath}", error);
         }
     }
 }

@@ -282,9 +282,8 @@ internal sealed partial class FaceDatabaseView : UserControl {
                 // предыдущая запись уже обработала ошибку, перечитываем сохраненное состояние
             }
             token.ThrowIfCancellationRequested();
-            active.Paths = FaceWorkspacePaths.Resolve(AppContext.BaseDirectory,
-                Environment.GetEnvironmentVariable(FaceWorkspacePaths.RootVariable));
-            active.Store = new FaceProfileStore(active.Paths.CheckoutRoot);
+            active.Paths = FaceWorkspacePaths.Resolve();
+            active.Store = active.Paths.CreateProfileStore();
             await ReloadProfilesAsync(active, null, token);
         });
     }
