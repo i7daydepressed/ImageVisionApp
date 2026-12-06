@@ -182,7 +182,7 @@
       "validationValue": 0.9987212276214833,
       "designEpoch": 4,
       "preliminarySearchByDefault": true,
-      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0-rc.1/2026-12-06_14-58_seed-6019_dino7_improvement-2_pair-4_design-4.onnx"
+      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0/2026-12-06_14-58_seed-6019_dino7_improvement-2_pair-4_design-4.onnx"
     },
     {
       "id": "Dino7Improvement36019",
@@ -198,7 +198,7 @@
       "validationValue": 0.9987212276214833,
       "designEpoch": 4,
       "preliminarySearchByDefault": true,
-      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0-rc.1/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx"
+      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx"
     }
   ]
 }

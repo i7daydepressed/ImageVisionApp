@@ -1,5 +1,10 @@
 # ImageVisionApp · история реализаций
 
+## Версия 0.6.0
+
+- В «Распознавании» добавлен отдельный экран купюр со своим фото. Чекпоинты ResNet-18 определяют валюту, номинал и поддерживаемые версии дизайна. Необязательный Grounding DINO выделяет купюру перед классификацией.
+- В исходники и macOS arm64 ZIP включены два ResNet-18, YuNet и SFace. «Настройки» проверяют комплект и предлагают установить недостающие модели, а `make build` собирает приложение из исходников. [Выпуск v0.6.0](https://github.com/i7daydepressed/ImageVisionApp/releases/tag/v0.6.0) · [План пакетов](IVA_v0.6.0_package_plan.md)
+
 ## Версия 0.5.0
 
 - `FacePhotoDecoder` подготавливает ориентированный растр, а `FacePipelineService` получает рамки и пять ориентиров YuNet, выравнивает выбранное лицо и извлекает 128 нормированных компонент SFace. `FaceRecognitionService` сравнивает признаки с сохраненными образцами и передает совпадения для показа. [FacePipelineService.cs](Services/FacePipelineService.cs) · [FaceRecognitionService.cs](Services/FaceRecognitionService.cs)

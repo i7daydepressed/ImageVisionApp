@@ -12,6 +12,10 @@
     <string>ImageVisionApp</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.6.0</string>
+    <key>CFBundleVersion</key>
+    <string>6</string>
     <key>NSCameraUsageDescription</key>
     <string>Камера нужна для обнаружения и распознавания лиц во вкладке «Лица».</string>
     <key>NSHighResolutionCapable</key>
