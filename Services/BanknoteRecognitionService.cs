@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using OpenCvSharp;
@@ -11,6 +13,11 @@ internal readonly record struct BanknoteClassScore(BanknoteClass Class, float Lo
     public string Label => Class.Label;
 }
 
+internal readonly record struct BanknoteDesignScore(string Label, float Logit, double Probability);
+
+internal sealed record BanknoteRecognitionResult(BanknoteClassScore[] ClassScores, BanknoteClass TopClass,
+    BanknoteDesignScore[] DesignScores);
+
 internal sealed class BanknoteRecognitionService : IDisposable {
     private readonly object gate = new();
     private readonly Net network;
@@ -18,14 +25,10 @@ internal sealed class BanknoteRecognitionService : IDisposable {
 
     public BanknoteCheckpointInfo Checkpoint { get; }
 
-    // возвращаем сведения об эталонном чекпоинте без чтения локальных весов
-    public static BanknoteCheckpointInfo DescribeCheckpoint(BanknoteCheckpoint checkpoint) => BanknoteModelCatalog.GetCheckpoint(checkpoint);
-
-    // открываем одно выбранное состояние ResNet-18 из переданного каталога
-    public BanknoteRecognitionService(string modelDirectory, BanknoteCheckpoint checkpoint) {
+    // используем запись, выбранную в момент запуска, чтобы метки соответствовали проверенным весам
+    public BanknoteRecognitionService(string modelDirectory, BanknoteCheckpointInfo info) {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelDirectory);
-        BanknoteCheckpointInfo info = DescribeCheckpoint(checkpoint);
-        string fileName = info.FileName;
+        string fileName = info.RelativePath;
         byte[] model = ReadModel(Path.Combine(modelDirectory, fileName), info.ByteLength);
         string hash = Convert.ToHexStringLower(SHA256.HashData(model));
         if (!string.Equals(hash, info.Sha256, StringComparison.Ordinal)) {
@@ -51,12 +54,22 @@ internal sealed class BanknoteRecognitionService : IDisposable {
         Checkpoint = info with { Sha256 = hash };
     }
 
-    // готовим вход модели из исходных байтов снимка тем же способом, что и для отдельной проверки
+    // возвращаем только оценки пар для прежних вызовов из исходного фото
     public BanknoteClassScore[] RecognizePhoto(byte[] encodedPhoto, CancellationToken cancellationToken = default) =>
-        RecognizeTensor(BanknotePhotoPreparation.Prepare(encodedPhoto, cancellationToken), cancellationToken);
+        RecognizePhotoWithDesign(encodedPhoto, cancellationToken).ClassScores;
 
-    // передаем float32 NCHW в DNN и возвращаем оценки в порядке выходов пилота
-    public BanknoteClassScore[] RecognizeTensor(ReadOnlySpan<float> input, CancellationToken cancellationToken = default) {
+    // возвращаем только оценки пар для прежних вызовов с готовым тензором
+    public BanknoteClassScore[] RecognizeTensor(ReadOnlySpan<float> input, CancellationToken cancellationToken = default) =>
+        RecognizeTensorWithDesign(input, cancellationToken).ClassScores;
+
+    // готовим один вход из фото для распознавания пары и доступных ей вариантов дизайна
+    public BanknoteRecognitionResult RecognizePhotoWithDesign(byte[] encodedPhoto,
+        CancellationToken cancellationToken = default) =>
+        RecognizeTensorWithDesign(BanknotePhotoPreparation.Prepare(encodedPhoto, cancellationToken), cancellationToken);
+
+    // выполняем один проход DNN, запрашивая выход дизайна только у модели с таким выходом
+    public BanknoteRecognitionResult RecognizeTensorWithDesign(ReadOnlySpan<float> input,
+        CancellationToken cancellationToken = default) {
         cancellationToken.ThrowIfCancellationRequested();
         if (input.Length != BanknotePhotoPreparation.TensorLength) {
             throw new ArgumentException("Тензор купюр должен иметь форму [1,3,224,224].", nameof(input));
@@ -73,9 +86,16 @@ internal sealed class BanknoteRecognitionService : IDisposable {
             const int size = BanknotePhotoPreparation.ImageSize;
             using Mat blob = Mat.FromPixelData([1, 3, size, size], MatType.CV_32FC1, input.ToArray());
             network.SetInput(blob, "image");
+            if (Checkpoint.Model.DesignGroups is { Count: > 0 }) {
+                using Mat classes = new();
+                using Mat designs = new();
+                network.Forward(new[] { classes, designs }, new[] { "logits", "design_logits" });
+                cancellationToken.ThrowIfCancellationRequested();
+                return ReadResult(classes, designs);
+            }
             using Mat output = network.Forward("logits");
             cancellationToken.ThrowIfCancellationRequested();
-            return ReadScores(output);
+            return ReadResult(output);
         }
     }
 
@@ -104,37 +124,74 @@ internal sealed class BanknoteRecognitionService : IDisposable {
         return model;
     }
 
-    // сверяем форму с порядком меток и выполняем один softmax со сдвигом на максимальный логит
-    private BanknoteClassScore[] ReadScores(Mat output) {
+    // выбираем пару по выходу классов и только затем читаем ее варианты дизайна
+    private BanknoteRecognitionResult ReadResult(Mat output, Mat? designOutput = null) {
         var classes = Checkpoint.Model.Classes;
-        int count = classes.Count;
+        float[] logits = ReadLogits(output, classes.Count, "logits");
+        double[] probabilities = Softmax(logits);
+        BanknoteClassScore[] scores = new BanknoteClassScore[classes.Count];
+        for (int i = 0; i < scores.Length; i++) {
+            scores[i] = new BanknoteClassScore(classes[i], logits[i], probabilities[i]);
+        }
+        BanknoteClass top = scores.MaxBy(score => score.Probability).Class;
+        BanknoteDesignScore[] designs = designOutput is not null && Checkpoint.Model.DesignGroups is { } groups
+            ? ReadDesignScores(designOutput, groups, top.Label)
+            : [];
+        return new BanknoteRecognitionResult(scores, top, designs);
+    }
+
+    // нормируем только два логита группы выбранной пары, не смешивая ее с другими группами
+    private static BanknoteDesignScore[] ReadDesignScores(Mat output, IReadOnlyList<BanknoteDesignGroup> groups,
+        string pairLabel) {
+        float[] logits = ReadLogits(output, groups.Count * 2, "design_logits");
+        for (int i = 0; i < groups.Count; i++) {
+            BanknoteDesignGroup group = groups[i];
+            if (group.PairLabel == pairLabel) {
+                ReadOnlySpan<float> pair = logits.AsSpan(i * 2, 2);
+                double[] probabilities = Softmax(pair);
+                return [
+                    new BanknoteDesignScore(group.First, pair[0], probabilities[0]),
+                    new BanknoteDesignScore(group.Second, pair[1], probabilities[1])
+                ];
+            }
+        }
+        return [];
+    }
+
+    // сверяем форму и конечность значений перед привязкой к меткам
+    private static float[] ReadLogits(Mat output, int count, string name) {
         if (output.Empty() || output.Dims != 2 || output.Rows != 1 || output.Cols != count ||
             output.Type() != MatType.CV_32FC1) {
-            throw new InvalidDataException($"Модель купюр должна вернуть тензор float32 формы [1,{count}].");
+            throw new InvalidDataException($"Выход {name} должен быть тензором float32 формы [1,{count}].");
         }
 
         float[] logits = new float[count];
-        double max = double.NegativeInfinity;
         for (int i = 0; i < count; i++) {
             float logit = output.At<float>(0, i);
             if (!float.IsFinite(logit)) {
-                throw new InvalidDataException("Модель купюр вернула неконечные логиты.");
+                throw new InvalidDataException($"Выход {name} содержит неконечные логиты.");
             }
             logits[i] = logit;
+        }
+        return logits;
+    }
+
+    // вычитаем максимум, чтобы относительные веса не переполнялись при вычислении экспоненты
+    private static double[] Softmax(ReadOnlySpan<float> logits) {
+        double max = double.NegativeInfinity;
+        foreach (float logit in logits) {
             max = Math.Max(max, logit);
         }
 
-        double[] weights = new double[count];
+        double[] probabilities = new double[logits.Length];
         double total = 0;
-        for (int i = 0; i < count; i++) {
-            weights[i] = Math.Exp(logits[i] - max);
-            total += weights[i];
+        for (int i = 0; i < logits.Length; i++) {
+            probabilities[i] = Math.Exp(logits[i] - max);
+            total += probabilities[i];
         }
-
-        BanknoteClassScore[] scores = new BanknoteClassScore[count];
-        for (int i = 0; i < count; i++) {
-            scores[i] = new BanknoteClassScore(classes[i], logits[i], weights[i] / total);
+        for (int i = 0; i < probabilities.Length; i++) {
+            probabilities[i] /= total;
         }
-        return scores;
+        return probabilities;
     }
 }

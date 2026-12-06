@@ -19,7 +19,7 @@ public partial class MainWindow {
 
     // запоминаем выбранные настройки окна только после явного применения
     private async void OpenMediaSettingsButton_OnClick(object? sender, RoutedEventArgs e) {
-        if (mediaSettingsOpen || DataContext is not MainViewModel viewModel || !viewModel.IsVideoOpen && !IsFacesCameraActive) {
+        if (mediaSettingsOpen || DataContext is not MainViewModel viewModel) {
             return;
         }
 
@@ -34,7 +34,7 @@ public partial class MainWindow {
         }
         catch (Exception exception) {
             if (!mediaWindowClosed && ReferenceEquals(DataContext, viewModel)) {
-                viewModel.ShowError($"Не удалось открыть настройки медиаконтейнера: {exception.Message}");
+                viewModel.ShowError($"Не удалось открыть настройки. {exception.Message}");
             }
         }
         finally {
@@ -45,7 +45,7 @@ public partial class MainWindow {
     // редактируем копию значений, отмена и закрытие окна не меняют действующие пределы
     private Task<VideoPreviewSettings?> ShowVideoPreviewSettingsAsync(MainViewModel viewModel) {
         Window dialog = new() {
-            Title = "Настройки медиаконтейнера",
+            Title = "Настройки",
             Width = 540,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
@@ -319,7 +319,9 @@ public partial class MainWindow {
         refresh.Tick += (_, _) => RefreshMeasurements();
         dialog.Opened += (_, _) => {
             RefreshMeasurements();
-            refresh.Start();
+            if (viewModel.IsVideoOpen || IsFacesCameraActive) {
+                refresh.Start();
+            }
         };
         dialog.Closed += (_, _) => refresh.Stop();
         Button cancel = new() { Content = "Отмена", IsCancel = true };
@@ -352,6 +354,7 @@ public partial class MainWindow {
                     Content = new StackPanel {
                         Spacing = 12,
                         Children = {
+                            BuildDinoSetupSection(dialog),
                             BuildPreviewSettingsCard("Режим предпросмотра", modeCard),
                             BuildPreviewSettingsCard("Управление воспроизведением", playback),
                             BuildPreviewSettingsCard("Производительность · Редактирование", performance),

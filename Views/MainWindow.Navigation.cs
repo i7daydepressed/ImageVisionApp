@@ -21,7 +21,7 @@ public partial class MainWindow {
     private bool IsFacesDatabaseVisible => IsFacesPageVisible && facesPage!.ShowsDatabase;
     private bool IsBanknotesVisible => IsFacesPageVisible && facesPage!.ShowsBanknotes;
     private bool IsFacesCameraActive => IsFaceRecognitionVisible && facesPage!.Recognition.CameraActive;
-    private readonly Button mediaSettingsButton = new() { Content = "⚙", IsVisible = false };
+    private readonly Button mediaSettingsButton = new() { Content = "⚙" };
 
     private readonly ToggleButton informationPageButton = new ToggleButton {
         Content = "Информация",
@@ -74,8 +74,8 @@ public partial class MainWindow {
         navigation.Children.Add(analysisPageButton);
         navigation.Children.Add(videoForegroundPageButton);
         navigation.Children.Add(facesPageButton);
-        AutomationProperties.SetName(mediaSettingsButton, "Настройки медиаконтейнера");
-        ToolTip.SetTip(mediaSettingsButton, "Настройки медиаконтейнера");
+        AutomationProperties.SetName(mediaSettingsButton, "Настройки");
+        ToolTip.SetTip(mediaSettingsButton, "Настройки");
         mediaSettingsButton.Click += OpenMediaSettingsButton_OnClick;
         Border settingsHost = new() { Child = mediaSettingsButton };
         navigation.Children.Add(settingsHost);

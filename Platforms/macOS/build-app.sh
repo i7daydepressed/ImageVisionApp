@@ -8,12 +8,31 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     exit 1
 fi
 
+if (( $# > 2 )); then
+    printf '%s\n' 'Укажи путь .app и, при необходимости, папку подготовленного комплекта весов.' >&2
+    exit 1
+fi
 app="${1:-"$repo/artifacts/macos/ImageVisionApp.app"}"
 [[ "$app" = /* ]] || app="$PWD/$app"
 if [[ "$app" != *.app ]]; then
     printf '%s\n' 'Укажи папку назначения с расширением .app.' >&2
     exit 1
 fi
+banknote_sources="$repo/banknote-models"
+banknote_stage="${2:-}"
+catalog="$banknote_sources/catalog.json"
+if [[ -n "$banknote_stage" ]]; then
+    if ! banknote_stage="$(cd -- "$banknote_stage" >/dev/null && pwd -P)"; then
+        printf '%s\n' 'Не найдена папка подготовленного комплекта весов.' >&2
+        exit 1
+    fi
+    catalog="$banknote_stage/catalog.json"
+    if [[ ! -f "$catalog" ]]; then
+        printf '%s\n' 'В папке подготовленного комплекта нужен catalog.json.' >&2
+        exit 1
+    fi
+fi
+
 parent="$(dirname "$app")"
 mkdir -p "$parent" "$repo/obj"
 lock="$repo/obj/macos-app-build.lock"
@@ -51,6 +70,25 @@ dotnet publish "$repo/ImageVisionApp.csproj" -c Release -r osx-arm64 --self-cont
 xcrun clang -arch arm64 -dynamiclib -fobjc-arc -framework Foundation -framework AVFoundation \
     "$platform_dir/CameraAuthorization.m" -o "$macos/libImageVisionCameraAuth.dylib"
 cp "$platform_dir/Info.plist" "$staged_app/Contents/Info.plist"
+# комплект весов указывают явно, обычная сборка берет только документацию, каталог и скрипт
+resources="$staged_app/Contents/Resources"
+banknote_resources="$resources/banknote-models"
+detector_resources="$resources/integration/banknote-detector"
+mkdir -p "$banknote_resources/grounding-dino" "$detector_resources"
+cp "$catalog" "$banknote_resources/catalog.json"
+cp "$banknote_sources/README.md" "$banknote_resources/README.md"
+cp "$banknote_sources/grounding-dino/README.md" "$banknote_resources/grounding-dino/README.md"
+cp -p "$repo/integration/banknote-detector/detect.py" "$detector_resources/detect.py"
+if [[ -n "$banknote_stage" ]]; then
+    find "$banknote_stage" -type f -name '*.onnx' -print0 >"$stage/banknote-onnx-files"
+    while IFS= read -r -d '' file; do
+        relative="${file#"$banknote_stage"/}"
+        destination="$banknote_resources/$relative"
+        mkdir -p "$(dirname "$destination")"
+        cp "$file" "$destination"
+    done <"$stage/banknote-onnx-files"
+fi
+
 codesign --force --deep --sign - "$staged_app"
 codesign --force --sign - --entitlements "$platform_dir/Camera.entitlements" "$staged_app"
 codesign --verify --deep --strict "$staged_app"

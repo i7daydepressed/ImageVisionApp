@@ -13,24 +13,62 @@ internal static class BanknotePhotoPreparation {
     private static ReadOnlySpan<float> Mean => [0.485f, 0.456f, 0.406f];
     private static ReadOnlySpan<float> StandardDeviation => [0.229f, 0.224f, 0.225f];
 
-    // декодируем весь снимок, учитываем EXIF и готовим нормализованные плоскости RGB для модели
     public static float[] Prepare(byte[] encodedPhoto, CancellationToken cancellationToken = default) {
+        using MagickImage image = DecodePhoto(encodedPhoto, cancellationToken);
+        return PrepareTensor(image, cancellationToken);
+    }
+
+    // распознаем рамку до уменьшения и используем тот же снимок для обрезки или полного кадра
+    public static (float[] Tensor, BanknoteBox? Box) PrepareWithSearch(byte[] encodedPhoto, BanknoteDinoPaths paths,
+        CancellationToken cancellationToken) {
+        using MagickImage image = DecodePhoto(encodedPhoto, cancellationToken);
+        int width = checked((int)image.Width);
+        int height = checked((int)image.Height);
+        BanknoteBox? found = BanknoteDetector.Detect(image.ToByteArray(MagickFormat.Png24), width, height,
+            paths, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (found is { } box) {
+            const double margin = 0.07;
+            int padX = (int)Math.Round((box.Right - box.Left) * margin);
+            int padY = (int)Math.Round((box.Bottom - box.Top) * margin);
+            int left = Math.Max(0, box.Left - padX);
+            int top = Math.Max(0, box.Top - padY);
+            int right = (int)Math.Min(width, (long)box.Right + padX);
+            int bottom = (int)Math.Min(height, (long)box.Bottom + padY);
+            image.ResetPage();
+            image.Crop(new MagickGeometry(left, top, (uint)(right - left), (uint)(bottom - top)));
+            image.ResetPage();
+        }
+        return (PrepareTensor(image, cancellationToken), found);
+    }
+
+    private static MagickImage DecodePhoto(byte[] encodedPhoto, CancellationToken cancellationToken) {
         ArgumentNullException.ThrowIfNull(encodedPhoto);
         cancellationToken.ThrowIfCancellationRequested();
         if (encodedPhoto.Length == 0) {
             throw new InvalidDataException("Фото купюры пустое.");
         }
 
-        using MagickImage image = new(encodedPhoto);
-        image.AutoOrient();
-        image.ColorSpace = ColorSpace.sRGB;
-        image.Depth = 8;
-        // удаляем влияние прозрачности до ресайза, сохраняя скрытые значения RGB как в Pillow
-        if (image.HasAlpha) {
-            image.Alpha(AlphaOption.Off);
+        MagickImage image = new(encodedPhoto);
+        try {
+            image.AutoOrient();
+            image.ColorSpace = ColorSpace.sRGB;
+            image.Depth = 8;
+            // удаляем влияние прозрачности до ресайза, сохраняя скрытые значения RGB как в Pillow
+            if (image.HasAlpha) {
+                image.Alpha(AlphaOption.Off);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return image;
         }
-        cancellationToken.ThrowIfCancellationRequested();
+        catch {
+            image.Dispose();
+            throw;
+        }
+    }
 
+    private static float[] PrepareTensor(MagickImage image, CancellationToken cancellationToken) {
         double scale = (double)ImageSize / Math.Max(image.Width, image.Height);
         int width = Math.Max(1, (int)Math.Floor(image.Width * scale + 0.5));
         int height = Math.Max(1, (int)Math.Floor(image.Height * scale + 0.5));

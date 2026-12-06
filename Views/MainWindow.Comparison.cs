@@ -86,12 +86,7 @@ public partial class MainWindow {
         if (videoPlaybackHost is not null) {
             videoPlaybackHost.IsVisible = !SharedVideoControlsHidden;
         }
-        UpdateMediaSettingsAvailability();
     }
-
-    // настройки общих ресурсов доступны и при одном живом источнике
-    private void UpdateMediaSettingsAvailability() =>
-        mediaSettingsButton.IsVisible = IsFacesCameraActive || DataContext is MainViewModel { IsVideoOpen: true };
 
     // держим сетку отдельной от документа и оставляем место статусу выбора файлов
     private Control CreateComparisonView(Button back) {

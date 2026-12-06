@@ -65,8 +65,13 @@ artifacts/
 /face-data/
 /face-models/
 
-# Локальные веса купюр
-/banknote-models/
+# Локальные веса купюр и окружение детектора
+/banknote-models/*
+!/banknote-models/README.md
+!/banknote-models/catalog.json
+!/banknote-models/grounding-dino/
+/banknote-models/grounding-dino/*
+!/banknote-models/grounding-dino/README.md
 
 /docs/*
 !/docs/v0.4.0/

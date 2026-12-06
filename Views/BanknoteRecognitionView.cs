@@ -11,6 +11,9 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using MagickFormat = ImageMagick.MagickFormat;
+using MagickImage = ImageMagick.MagickImage;
+using OrientationType = ImageMagick.OrientationType;
 
 namespace ImageVisionApp.Views;
 
@@ -20,6 +23,9 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         Content = "Открыть изображение…", HorizontalAlignment = HorizontalAlignment.Left
     };
     private readonly Image photoPreview = new() { Name = "BanknotePhotoPreview", Stretch = Stretch.Uniform };
+    private readonly BanknotePhotoOutline photoOutline = new() {
+        Name = "BanknotePhotoOutline", IsHitTestVisible = false
+    };
     private readonly TextBlock emptyPhoto = new() {
         Name = "BanknoteEmptyPhoto", Text = "Откройте изображение купюры",
         TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center,
@@ -130,7 +136,18 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         }
         byte[] encodedPhoto = bytes.ToArray();
         Bitmap preview = await Task.Run(() => {
-            using MemoryStream source = new(encodedPhoto, writable: false);
+            // применяем ту же ориентацию, в которой детектор возвращает координаты
+            using MagickImage photo = new();
+            photo.Ping(encodedPhoto);
+            byte[] previewBytes = encodedPhoto;
+            if (photo.Orientation is not (OrientationType.Undefined or OrientationType.TopLeft)) {
+                photo.Read(encodedPhoto);
+                photo.AutoOrient();
+                previewBytes = photo.ToByteArray(MagickFormat.Png);
+            }
+
+            token.ThrowIfCancellationRequested();
+            using MemoryStream source = new(previewBytes, writable: false);
             return new Bitmap(source);
         }, token);
         return (encodedPhoto, preview);
@@ -141,10 +158,12 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         ownerClosed = true;
         photoLoad?.Cancel();
         recognitionRun?.Cancel();
+        modelDownload?.Cancel();
         automaticRecognitionPending = false;
         photoBytes = null;
         Bitmap? previous = photoPreview.Source as Bitmap;
         photoPreview.Source = null;
+        photoOutline.ShowBox(null);
         previous?.Dispose();
     }
 
@@ -171,7 +190,9 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         Grid results = new() { ColumnDefinitions = new ColumnDefinitions("*,*,*"), ColumnSpacing = 8 };
         results.Children.Add(CreateResultColumn("Валюта", currencyScores, column: 0));
         results.Children.Add(CreateResultColumn("Номинал", denominationScores, column: 1));
-        results.Children.Add(CreateResultColumn("Версия дизайна", designResult, column: 2));
+        results.Children.Add(CreateResultColumn("Версия дизайна", new StackPanel {
+            Spacing = 8, Children = { designResult, designCaption, designScores }
+        }, column: 2));
 
         return CreateCard(new ScrollViewer {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -183,10 +204,13 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
                     new TextBlock { Text = "Результат распознавания", FontWeight = FontWeight.SemiBold },
                     results,
                     resultSummary,
-                    new Expander {
-                        Header = "Сведения о модели", HorizontalAlignment = HorizontalAlignment.Stretch,
-                        Content = modelDetails
-                    }
+                    CreateCard(new StackPanel {
+                        Spacing = 8,
+                        Children = {
+                            new TextBlock { Text = "Сведения о модели", FontWeight = FontWeight.SemiBold },
+                            modelDetails
+                        }
+                    })
                 }
             }
         });
@@ -225,19 +249,23 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
             Text = "Изображение", FontSize = 18, FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
-        Grid header = new() {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8,
-            Children = { title, autoRecognize, recognize }
+        WrapPanel actions = new() {
+            HorizontalAlignment = HorizontalAlignment.Right, ItemSpacing = 8, LineSpacing = 4,
+            Children = { preliminarySearch, autoRecognize, recognize }
         };
-        Grid.SetColumn(autoRecognize, 1);
-        Grid.SetColumn(recognize, 2);
+        Grid header = new() {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8,
+            Children = { title, actions }
+        };
+        Grid.SetColumn(actions, 1);
 
-        Border preview = CreateCard(new Grid { Children = { photoPreview, emptyPhoto } });
+        Border preview = CreateCard(new Grid { Children = { photoPreview, photoOutline, emptyPhoto } });
         header.Margin = new Thickness(0, 0, 0, 12);
         photoFileName.Margin = new Thickness(0, 8, 0, 0);
         photoStatus.Margin = new Thickness(0, 4, 0, 0);
         StackPanel feedback = new() {
-            Children = { photoFileName, photoStatus, recognitionStatus, recognitionError }
+            Children = { photoFileName, photoStatus, dinoSetupStatus, recognitionStatus, recognitionError,
+                CreateModelInstallationControls() }
         };
         Grid photo = new() {
             RowDefinitions = new RowDefinitions("Auto,*,Auto"), Children = { header, preview, feedback }

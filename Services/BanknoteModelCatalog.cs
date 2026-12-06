@@ -1,18 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 
 namespace ImageVisionApp.Services;
 
-internal enum BanknoteCheckpoint { Head, Finetuned, Balanced, WithoutPhonePhotos, WithPhonePhotos }
-
 internal sealed record BanknoteClass(string Label, string CurrencyName, int Nominal);
 
-internal sealed record BanknoteModelInfo(string DisplayName, string Purpose, IReadOnlyList<BanknoteClass> Classes);
+internal sealed record BanknoteDesignGroup(string PairLabel, string First, string Second);
+
+internal sealed record BanknoteModelInfo(string DisplayName, string Purpose, IReadOnlyList<BanknoteClass> Classes,
+    IReadOnlyList<BanknoteDesignGroup>? DesignGroups = null);
 
 internal sealed record BanknoteCheckpointInfo(
-    BanknoteCheckpoint Id, BanknoteModelInfo Model, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
-    string FileName, int ByteLength, string Sha256, string ValidationMetric, double ValidationValue) {
+    string Id, BanknoteModelInfo Model, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
+    string RelativePath, int ByteLength, string Sha256, string ValidationMetric, double ValidationValue, int? DesignEpoch = null,
+    bool PreliminarySearchByDefault = false, Uri? DownloadUri = null) {
     public string ModelName => BanknoteModelCatalog.Architecture;
 }
 
@@ -21,8 +25,19 @@ internal static class BanknoteModelCatalog {
     private const string RussianRuble = "Российский рубль";
     private const string SovietRuble = "Советский рубль";
     private const string BelarusianRuble = "Белорусский рубль";
-    private const string BalancedAccuracy = "Сбалансированная точность на валидационной выборке пилота";
-    private const string MacroGroupRecall = "Макроусреднённая полнота по группам на валидационной выборке пилота";
+    private const string CatalogFile = "catalog.json";
+    private static readonly JsonSerializerOptions CatalogOptions = new() {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true
+    };
+
+    private sealed record CatalogDocument(int Version, CatalogEntry[] Checkpoints);
+
+    private sealed record CatalogEntry(
+        string Id, string Profile, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
+        string Path, int ByteLength, string Sha256, string ValidationMetric, double ValidationValue,
+        int? DesignEpoch = null, bool PreliminarySearchByDefault = false, string? DownloadUrl = null);
 
     // порядок совпадает с индексами выходов ONNX, первые две и десять меток составляют меньшие наборы
     private static readonly BanknoteClass[] Classes = [
@@ -43,31 +58,105 @@ internal static class BanknoteModelCatalog {
         $"{Architecture} · 11 классов", "Промежуточный пилот для 11 классов российских, советских и белорусских банкнот.",
         Array.AsReadOnly(Classes));
 
-    public static IReadOnlyList<BanknoteCheckpointInfo> Checkpoints { get; } = Array.AsReadOnly<BanknoteCheckpointInfo>([
-        new(BanknoteCheckpoint.Head, PilotTwo, "Head", "head", 15,
-            new DateTimeOffset(2026, 12, 5, 20, 21, 51, TimeSpan.FromHours(4)),
-            "2026-12-05_20-21_head_epoch-15.onnx", 44_700_750,
-            "1ecdf0d23e40635b2b375c0e91cf49872ab5ba7f274f46192e99a448615ffbab", BalancedAccuracy, 0.9375),
-        new(BanknoteCheckpoint.Finetuned, PilotTwo, "Finetuned", "finetuned", 7,
-            new DateTimeOffset(2026, 12, 5, 20, 21, 52, TimeSpan.FromHours(4)),
-            "2026-12-05_20-21_finetuned_epoch-7.onnx", 44_700_755,
-            "fe2afc2faf8b724cfb3ede14fca1575246ed3ec3987ea7ac868f410fe14343a9", BalancedAccuracy, 1.0),
-        new(BanknoteCheckpoint.Balanced, PilotTen, "Balanced", "balanced/all", 7,
-            new DateTimeOffset(2026, 12, 6, 0, 16, 2, TimeSpan.FromHours(4)),
-            "2026-12-06_00-16_balanced_epoch-7.onnx", 44_717_482,
-            "60af921df2eb3c611b9fd8951471df6cc354a6a20bae6e441f7a2c11839aa46f", MacroGroupRecall, 0.9916666667),
-        new(BanknoteCheckpoint.WithoutPhonePhotos, PilotEleven, "Без тел. фото", "all", 8,
-            new DateTimeOffset(2026, 12, 6, 0, 16, 3, TimeSpan.FromHours(4)),
-            "2026-12-06_00-16_without-phone_epoch-8.onnx", 44_719_552,
-            "e446f05ea7a6c7c92762532947626115e0bcdc4e041c7709d054dd6774e1be12", MacroGroupRecall, 1.0),
-        new(BanknoteCheckpoint.WithPhonePhotos, PilotEleven, "С тел. фото", "all", 8,
-            new DateTimeOffset(2026, 12, 6, 0, 16, 3, TimeSpan.FromHours(4)),
-            "2026-12-06_00-16_with-phone_epoch-8.onnx", 44_719_549,
-            "211aab04ed7d09d305a615885fcdb7a4eb949170f06a16c5e1fdcc1360fb10a8", MacroGroupRecall, 1.0)
+    // у моделей с дизайном общий порядок групп, в каждой по два последовательных логита
+    private static readonly IReadOnlyList<BanknoteDesignGroup> DesignGroups = Array.AsReadOnly<BanknoteDesignGroup>([
+        new("RUB_0100", "Образец 1997 года", "Выпуск 2022 года"),
+        new("RUB_0500", "Модификация 2004 года", "Модификация 2010 года"),
+        new("SUR_0003", "Образец 1961 года", "Образец 1991 года"),
+        new("SUR_0005", "Образец 1961 года", "Образец 1991 года")
     ]);
 
-    // сверяем идентификатор с каталогом перед обращением к файлу весов
-    public static BanknoteCheckpointInfo GetCheckpoint(BanknoteCheckpoint checkpoint) =>
-        Checkpoints.FirstOrDefault(candidate => candidate.Id == checkpoint)
-        ?? throw new ArgumentOutOfRangeException(nameof(checkpoint));
+    private static readonly BanknoteModelInfo PilotSixWithDesign = new(
+        $"{Architecture} · 6 классов и дизайн", "Пилот для 6 классов и изученных версий дизайна четырёх из них.",
+        Array.AsReadOnly<BanknoteClass>([.. Classes[..4], new("SUR_0003", SovietRuble, 3), new("SUR_0005", SovietRuble, 5)]),
+        DesignGroups);
+
+    // полный порядок меток задан независимо от порядка выходов предыдущих моделей
+    private static readonly BanknoteModelInfo FullWithDesign = new(
+        $"{Architecture} · 23 класса и дизайн", "Распознавание 23 пар валюты и номинала и изученных версий дизайна четырёх из них.",
+        Array.AsReadOnly<BanknoteClass>([
+            new("RUB_0005", RussianRuble, 5), new("RUB_0010", RussianRuble, 10),
+            new("RUB_0050", RussianRuble, 50), new("RUB_0100", RussianRuble, 100),
+            new("RUB_0200", RussianRuble, 200), new("RUB_0500", RussianRuble, 500),
+            new("RUB_1000", RussianRuble, 1000), new("RUB_2000", RussianRuble, 2000), new("RUB_5000", RussianRuble, 5000),
+            new("SUR_0001", SovietRuble, 1), new("SUR_0003", SovietRuble, 3), new("SUR_0005", SovietRuble, 5),
+            new("SUR_0010", SovietRuble, 10), new("SUR_0025", SovietRuble, 25),
+            new("SUR_0050", SovietRuble, 50), new("SUR_0100", SovietRuble, 100),
+            new("BYN_0005", BelarusianRuble, 5), new("BYN_0010", BelarusianRuble, 10), new("BYN_0020", BelarusianRuble, 20),
+            new("BYN_0050", BelarusianRuble, 50), new("BYN_0100", BelarusianRuble, 100),
+            new("BYN_0200", BelarusianRuble, 200), new("BYN_0500", BelarusianRuble, 500)
+        ]), DesignGroups);
+
+    private static readonly BanknoteModelInfo FullWithDesignDino = FullWithDesign with {
+        DisplayName = $"{Architecture} · 23 класса и дизайн · DINO +7%",
+        Purpose = "Распознавание валюты, номинала и дизайна. Обучена на вырезках Grounding DINO с запасом 7%."
+    };
+
+    // читаем снимок каталога, а порядок выходов ResNet выбираем по проверенному профилю
+    public static IReadOnlyList<BanknoteCheckpointInfo> Read(string modelDirectory) {
+        CatalogDocument? catalog;
+        try {
+            using FileStream stream = File.OpenRead(Path.Combine(modelDirectory, CatalogFile));
+            catalog = JsonSerializer.Deserialize<CatalogDocument>(stream, CatalogOptions);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) {
+            throw new InvalidOperationException($"Не удалось прочитать banknote-models/{CatalogFile}. {error.Message}", error);
+        }
+
+        if (catalog is not { Version: 1 }) {
+            throw new InvalidOperationException($"Не поддерживается версия banknote-models/{CatalogFile}. Ожидается версия 1.");
+        }
+
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var checkpoints = new List<BanknoteCheckpointInfo>(catalog.Checkpoints.Length);
+        foreach (CatalogEntry entry in catalog.Checkpoints) {
+            if (entry is null || !HasValidMetadata(entry)) {
+                throw new InvalidOperationException($"Проверьте данные записи №{checkpoints.Count + 1} в {CatalogFile}.");
+            }
+            if (!IsRelativeOnnxPath(entry.Path)) {
+                throw new InvalidOperationException($"У чекпоинта «{entry.Id}» нужен относительный путь к ONNX внутри banknote-models.");
+            }
+            if (!ids.Add(entry.Id) || !paths.Add(entry.Path)) {
+                throw new InvalidOperationException($"У чекпоинта «{entry.Id}» повторяется идентификатор или путь к файлу.");
+            }
+
+            BanknoteModelInfo model = entry.Profile switch {
+                "resnet18-2" => PilotTwo,
+                "resnet18-10" => PilotTen,
+                "resnet18-11" => PilotEleven,
+                "resnet18-6-design" => PilotSixWithDesign,
+                "resnet18-23-design" => FullWithDesign,
+                "resnet18-23-design-dino7" => FullWithDesignDino,
+                _ => throw new InvalidOperationException($"Профиль «{entry.Profile}» чекпоинта «{entry.Id}» не поддерживается.")
+            };
+            Uri? downloadUri = null;
+            if (entry.DownloadUrl is not null &&
+                (!Uri.TryCreate(entry.DownloadUrl, UriKind.Absolute, out downloadUri) ||
+                downloadUri.Scheme != Uri.UriSchemeHttps || downloadUri.Host.Length == 0 ||
+                downloadUri.UserInfo.Length != 0)) {
+                throw new InvalidOperationException($"У чекпоинта «{entry.Id}» нужен действительный HTTPS-адрес загрузки.");
+            }
+
+            checkpoints.Add(new BanknoteCheckpointInfo(
+                entry.Id, model, entry.DisplayName, entry.Stage, entry.Epoch, entry.ExportedAt, entry.Path,
+                entry.ByteLength, entry.Sha256.ToLowerInvariant(), entry.ValidationMetric, entry.ValidationValue,
+                entry.DesignEpoch, entry.PreliminarySearchByDefault, downloadUri));
+        }
+
+        return checkpoints;
+    }
+
+    private static bool HasValidMetadata(CatalogEntry entry) =>
+        !string.IsNullOrWhiteSpace(entry.Id) && !string.IsNullOrWhiteSpace(entry.DisplayName) &&
+        !string.IsNullOrWhiteSpace(entry.Stage) && !string.IsNullOrWhiteSpace(entry.ValidationMetric) &&
+        entry.Epoch > 0 && entry.DesignEpoch is not <= 0 && entry.ExportedAt != default &&
+        entry.ByteLength > 0 && entry.Sha256.Length == 64 && entry.Sha256.All(Uri.IsHexDigit) &&
+        entry.ValidationValue is >= 0 and <= 1;
+
+    // сохраняем одинаковые относительные пути в каталоге на macOS и Windows
+    private static bool IsRelativeOnnxPath(string path) =>
+        path.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase) &&
+        path.IndexOfAny(['\\', ':', '\0']) < 0 &&
+        path.Split('/').All(part => !string.IsNullOrWhiteSpace(part) && part is not ("." or ".."));
 }
