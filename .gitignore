@@ -77,6 +77,7 @@ artifacts/
 !/banknote-models/catalog.json
 !/banknote-models/2026-12-06_14-58_seed-6019_dino7_improvement-2_pair-4_design-4.onnx
 !/banknote-models/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx
+!/banknote-models/2026-12-07_17-36_seed-6019_dino7_final_pair-4_design-4.onnx
 !/banknote-models/grounding-dino/
 /banknote-models/grounding-dino/*
 !/banknote-models/grounding-dino/README.md

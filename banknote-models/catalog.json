@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "releaseCheckpointIds": ["Dino7Improvement26019", "Dino7Improvement36019"],
+  "releaseCheckpointIds": ["Dino7Improvement26019", "Dino7Improvement36019", "Dino7Final6019"],
   "checkpoints": [
     {
       "id": "Head",
@@ -200,6 +200,23 @@
       "preliminarySearchByDefault": true,
       "rotationEnsemble": true,
       "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx"
+    },
+    {
+      "id": "Dino7Final6019",
+      "profile": "resnet18-23-design-dino7",
+      "displayName": "Итог · 6019",
+      "stage": "номинал / дизайн · DINO +7% · дообучение от «Улучшения 3» на 3090 фотографиях",
+      "epoch": 4,
+      "exportedAt": "2026-12-07T17:36:19+04:00",
+      "path": "2026-12-07_17-36_seed-6019_dino7_final_pair-4_design-4.onnx",
+      "byteLength": 44761814,
+      "sha256": "ae052887db0df6cbbfc8a2a2ca8596980f3a7376f1d8130da3ed16394d2b1885",
+      "validationMetric": "Доля верных пар «валюта и номинал» на 614 бывших проверочных областях, включённых в обучение «Итога»",
+      "validationValue": 1.0,
+      "designEpoch": 4,
+      "preliminarySearchByDefault": true,
+      "rotationEnsemble": true,
+      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.1-rc.1/2026-12-07_17-36_seed-6019_dino7_final_pair-4_design-4.onnx"
     }
   ]
 }
