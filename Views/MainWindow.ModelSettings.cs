@@ -236,7 +236,7 @@ public partial class MainWindow {
         paths.HasModelFile(model.FileName) ? "файл найден" : "файл отсутствует";
 
     // отдельное окно показывает состояние Python и весов и запускает проверку по кнопке
-    private static Control BuildDinoSetupControls(Window dialog) {
+    private Control BuildDinoSetupControls(Window dialog) {
         BanknoteWorkspacePaths? paths = null;
         try {
             paths = BanknoteWorkspacePaths.Resolve();
@@ -245,8 +245,8 @@ public partial class MainWindow {
             // расположение папки остается в инструкции, если ресурсы не найдены
         }
         string installFolder = paths is null
-            ? "Папка установки для готовой .app указана в README комплекта."
-            : $"Для готовой .app используйте папку пользователя.\n{Path.Combine(paths.UserModelsDirectory, "grounding-dino")}";
+            ? "Папка установки указана в инструкции."
+            : $"Папка установки\n{paths.UserDinoPaths.RuntimeDirectory}";
         Button install = new() { Name = "DinoModelInstall", Content = "Установить DINO", IsEnabled = paths is not null };
         Button check = new() { Name = "DinoModelCheck", Content = "Проверить DINO", IsEnabled = paths is not null };
         Button cancel = new() { Name = "DinoModelCancel", Content = "Отменить операцию", IsVisible = false };
@@ -298,19 +298,9 @@ public partial class MainWindow {
                 setupStatus,
                 guideStatus,
                 new TextBlock {
-                    Text = "Для macOS arm64 установите Python 3.12. В папке детектора создайте " +
-                        "локальное окружение командой python3.12 -m venv .venv.",
-                    TextWrapping = TextWrapping.Wrap
-                },
-                new TextBlock {
-                    Text = "Установите в .venv закреплённые версии torch, torchvision, transformers, " +
-                        "Pillow и huggingface_hub по инструкции.",
-                    TextWrapping = TextWrapping.Wrap
-                },
-                new TextBlock {
-                    Text = "Поместите в папку weights восемь файлов из закреплённой ревизии: веса " +
-                        "model.safetensors, конфигурацию модели, настройки обработки изображений и файлы токенизатора. " +
-                        "Сверьте SHA-256 файла model.safetensors по инструкции.",
+                    Text = "Автоматическая установка на Mac с Apple Silicon и Windows x64 подготавливает Python, " +
+                        "библиотеки и веса в папке пользователя, затем проверяет детектор без сети. " +
+                        "Для первой установки нужен интернет.",
                     TextWrapping = TextWrapping.Wrap
                 },
             }
@@ -362,14 +352,17 @@ public partial class MainWindow {
                             ShowSetupStatus(message);
                         }
                     }));
-                    await Task.Run(() => BanknoteDinoSetupService.InstallAsync(paths, progress, current.Token), current.Token);
+                    await Task.Run(() => ModelSetupService.InstallDinoAsync(paths, progress, current.Token), current.Token);
                 }
                 else {
                     await Task.Run(() => BanknoteDinoSetupService.CheckAsync(paths, current.Token), current.Token);
                 }
                 if (!closed) {
-                    ShowSetupStatus(installing ? "DINO установлен. Запустите «Проверить DINO», чтобы проверить работу."
+                    ShowSetupStatus(installing ? "DINO готов. Предварительный поиск доступен."
                         : "Проверка DINO прошла.");
+                    if (installing) {
+                        StartupModelsUpdated?.Invoke();
+                    }
                 }
             }
             catch (OperationCanceledException) when (current.IsCancellationRequested) {

@@ -120,7 +120,7 @@ internal static class ModelSetupService {
         InstallDinoAsync(BanknoteWorkspacePaths.Resolve(), progress, token);
 
     // готовый DINO оставляем на месте, при сбое пытаемся восстановить комплект и проверяем его офлайн
-    private static async Task InstallDinoAsync(BanknoteWorkspacePaths paths, IProgress<string>? progress,
+    internal static async Task InstallDinoAsync(BanknoteWorkspacePaths paths, IProgress<string>? progress,
         CancellationToken token) {
         token.ThrowIfCancellationRequested();
         if (paths.FindDino() is not null) {
@@ -135,8 +135,6 @@ internal static class ModelSetupService {
         }
 
         await BanknoteDinoSetupService.InstallAsync(paths, progress, token).ConfigureAwait(false);
-        progress?.Report("Проверяем Grounding DINO без сети…");
-        await BanknoteDinoSetupService.CheckAsync(paths, token).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<BanknoteCheckpointInfo> ReadBanknotes(BanknoteWorkspacePaths paths) {

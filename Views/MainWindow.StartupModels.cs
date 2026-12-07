@@ -237,7 +237,8 @@ public partial class MainWindow {
             }
             if (!status.DinoAvailable) {
                 dino = AddChoice("InstallOptionalDino", "Grounding DINO (необязательно)",
-                    "Ищет купюру на полном снимке и выделяет её область перед распознаванием. Нужен Python 3.12.",
+                    "Ищет купюру перед распознаванием. Установка подготовит Python, библиотеки и веса, " +
+                    "затем проверит детектор.",
                     selected: keepDino);
             }
             if (options.Children.Count == 0 && !banknotesOnly) {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,7 +26,7 @@ internal static class BanknoteDinoSetupService {
 
         if (File.Exists(user.PythonPath)) {
             if (!await IsPython312Async(user.PythonPath, user.RuntimeDirectory, requireVenv: true, token).ConfigureAwait(false)) {
-                throw new InvalidOperationException("Существующее окружение .venv для DINO должно использовать Python 3.12.");
+                await RestoreManagedPythonAsync(user, progress, token).ConfigureAwait(false);
             }
         }
         else {
@@ -33,7 +34,8 @@ internal static class BanknoteDinoSetupService {
             if (new DirectoryInfo(environment).LinkTarget is not null) {
                 throw new InvalidOperationException("Подключенное окружение .venv для DINO недоступно.");
             }
-            string python = await FindPython312Async(user.RuntimeDirectory, token).ConfigureAwait(false);
+            string python = await FindPython312Async(user.RuntimeDirectory, token).ConfigureAwait(false)
+                ?? await BanknotePythonRuntime.InstallAsync(user.RuntimeDirectory, progress, token).ConfigureAwait(false);
             progress?.Report("Создаем окружение Python 3.12 для DINO…");
             BanknoteDinoProcess.Result creation = await BanknoteDinoProcess.RunAsync(python, user.RuntimeDirectory,
                 ["-I", "-B", "-X", "utf8", "-m", "venv", environment], token).ConfigureAwait(false);
@@ -47,6 +49,25 @@ internal static class BanknoteDinoSetupService {
         BanknoteDinoProcess.Result result = await BanknoteDetector.RunScriptAsync(user, ["--setup"], token, progress: progress)
             .ConfigureAwait(false);
         result.EnsureSuccess("Не удалось подготовить пакеты или веса DINO");
+        progress?.Report("Проверяем Grounding DINO без сети…");
+        await BanknoteDetector.CheckAsync(user, token).ConfigureAwait(false);
+    }
+
+    private static async Task RestoreManagedPythonAsync(BanknoteDinoPaths user, IProgress<string>? progress,
+        CancellationToken token) {
+        string directory = user.RuntimeDirectory;
+        string? installed = BanknotePythonRuntime.GetInstalledExecutable(directory);
+        if (!BanknotePythonRuntime.IsEnvironmentBasedOnManagedPython(directory) ||
+            (installed is not null && await IsPython312Async(installed, directory, requireVenv: false, token)
+                .ConfigureAwait(false))) {
+            throw new InvalidOperationException("Существующее окружение .venv для DINO должно использовать рабочий Python 3.12.");
+        }
+
+        progress?.Report("Восстанавливаем локальный Python для DINO…");
+        await BanknotePythonRuntime.InstallAsync(directory, progress, token).ConfigureAwait(false);
+        if (!await IsPython312Async(user.PythonPath, directory, requireVenv: true, token).ConfigureAwait(false)) {
+            throw new InvalidOperationException("Окружение .venv не запускается с восстановленным Python 3.12.");
+        }
     }
 
     // используем тот же скрипт и выбранное локальное окружение, что и поиск по фото
@@ -78,8 +99,14 @@ internal static class BanknoteDinoSetupService {
     }
 
     // проверяем версию запуском интерпретатора, т.к. имя файла не гарантирует Python 3.12
-    private static async Task<string> FindPython312Async(string directory, CancellationToken token) {
-        HashSet<string> checkedPaths = new(StringComparer.Ordinal);
+    private static async Task<string?> FindPython312Async(string directory, CancellationToken token) {
+        string? installed = BanknotePythonRuntime.GetInstalledExecutable(directory);
+        if (installed is not null && await IsPython312Async(installed, directory, requireVenv: false, token)
+            .ConfigureAwait(false)) {
+            return installed;
+        }
+
+        HashSet<string> checkedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (string candidate in PythonCandidates()) {
             token.ThrowIfCancellationRequested();
             if (checkedPaths.Add(candidate) && await IsPython312Async(candidate, directory, requireVenv: false, token)
@@ -87,15 +114,30 @@ internal static class BanknoteDinoSetupService {
                 return candidate;
             }
         }
-        throw new InvalidOperationException("Python 3.12 не найден. Установите Python 3.12 по инструкции в настройках.");
+        return null;
     }
 
     // Finder может запускать приложение без путей Homebrew и установщика Python.org
     private static IEnumerable<string> PythonCandidates() {
-        string[] names = OperatingSystem.IsWindows() ? ["python3.12.exe", "python.exe"] : ["python3.12", "python3", "python"];
+        bool windows = OperatingSystem.IsWindows();
+        string[] names = windows ? ["python3.12.exe", "python.exe"] : ["python3.12", "python3", "python"];
+        string? storeAliases = null;
+        if (windows) {
+            string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (Path.IsPathFullyQualified(localData)) {
+                yield return Path.Combine(localData, "Programs", "Python", "Python312", "python.exe");
+                storeAliases = Path.Combine(localData, "Microsoft", "WindowsApps");
+            }
+        }
+
         string searchPath = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
         foreach (string directory in searchPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)) {
             if (!Path.IsPathFullyQualified(directory)) {
+                continue;
+            }
+            // псевдоним python.exe на чистой Windows может открыть Microsoft Store
+            if (storeAliases is not null && string.Equals(Path.TrimEndingDirectorySeparator(directory), storeAliases,
+                StringComparison.OrdinalIgnoreCase)) {
                 continue;
             }
             foreach (string name in names) {
@@ -125,7 +167,14 @@ internal static class BanknoteDinoSetupService {
         using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
         probe.CancelAfter(PythonProbeTimeout);
         string condition = requireVenv ? " and sys.prefix != sys.base_prefix" : "";
-        string query = $"import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12){condition} else 1)";
+        // старый системный Python другой архитектуры может запуститься, но для него нет закреплённых библиотек
+        if (!requireVenv && OperatingSystem.IsMacOS() && RuntimeInformation.OSArchitecture == Architecture.Arm64) {
+            condition = " and platform.machine() == 'arm64'";
+        }
+        else if (!requireVenv && OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture == Architecture.X64) {
+            condition = " and sys.maxsize > 2**32";
+        }
+        string query = $"import platform, sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12){condition} else 1)";
         try {
             BanknoteDinoProcess.Result result = await BanknoteDinoProcess.RunAsync(candidate, directory,
                 ["-I", "-B", "-c", query], probe.Token).ConfigureAwait(false);
