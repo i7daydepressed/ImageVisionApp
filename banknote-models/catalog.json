@@ -216,7 +216,7 @@
       "designEpoch": 4,
       "preliminarySearchByDefault": true,
       "rotationEnsemble": true,
-      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.1-rc.1/2026-12-07_17-36_seed-6019_dino7_final_pair-4_design-4.onnx"
+      "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.1/2026-12-07_17-36_seed-6019_dino7_final_pair-4_design-4.onnx"
     }
   ]
 }
