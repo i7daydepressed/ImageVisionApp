@@ -198,6 +198,7 @@
       "validationValue": 0.9987212276214833,
       "designEpoch": 4,
       "preliminarySearchByDefault": true,
+      "rotationEnsemble": true,
       "downloadUrl": "https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.0/2026-12-06_16-04_seed-6019_dino7_improvement-3_pair-4_design-4.onnx"
     }
   ]

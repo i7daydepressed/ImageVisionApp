@@ -22,6 +22,21 @@ internal static class BanknotePhotoPreparation {
     public static (float[] Tensor, BanknoteBox? Box) PrepareWithSearch(byte[] encodedPhoto, BanknoteDinoPaths paths,
         CancellationToken cancellationToken) {
         using MagickImage image = DecodePhoto(encodedPhoto, cancellationToken);
+        BanknoteBox? box = FindAndCrop(image, paths, cancellationToken);
+        return (PrepareTensor(image, cancellationToken), box);
+    }
+
+    // ищем рамку один раз и готовим четыре входа только при успешной вырезке
+    public static (float[][] Tensors, BanknoteBox? Box) PrepareRotationsWithSearch(byte[] encodedPhoto,
+        BanknoteDinoPaths paths, CancellationToken cancellationToken) {
+        using MagickImage image = DecodePhoto(encodedPhoto, cancellationToken);
+        BanknoteBox? box = FindAndCrop(image, paths, cancellationToken);
+        return (box.HasValue ? PrepareQuarterTurns(image, cancellationToken) : [PrepareTensor(image, cancellationToken)], box);
+    }
+
+    // обрезаем исходный ориентированный снимок с запасом и сохраняем рамку для предпросмотра
+    private static BanknoteBox? FindAndCrop(MagickImage image, BanknoteDinoPaths paths,
+        CancellationToken cancellationToken) {
         int width = checked((int)image.Width);
         int height = checked((int)image.Height);
         BanknoteBox? found = BanknoteDetector.Detect(image.ToByteArray(MagickFormat.Png24), width, height,
@@ -40,7 +55,22 @@ internal static class BanknotePhotoPreparation {
             image.Crop(new MagickGeometry(left, top, (uint)(right - left), (uint)(bottom - top)));
             image.ResetPage();
         }
-        return (PrepareTensor(image, cancellationToken), found);
+        return found;
+    }
+
+    // каждый поворот берет копию вырезки до уменьшения и заполнения полей
+    private static float[][] PrepareQuarterTurns(MagickImage image, CancellationToken cancellationToken) {
+        float[][] tensors = new float[4][];
+        for (int turn = 0; turn < tensors.Length; turn++) {
+            cancellationToken.ThrowIfCancellationRequested();
+            using MagickImage rotated = new(image);
+            if (turn != 0) {
+                rotated.Rotate(turn * 90);
+                rotated.ResetPage();
+            }
+            tensors[turn] = PrepareTensor(rotated, cancellationToken);
+        }
+        return tensors;
     }
 
     private static MagickImage DecodePhoto(byte[] encodedPhoto, CancellationToken cancellationToken) {

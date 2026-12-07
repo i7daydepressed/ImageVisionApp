@@ -70,6 +70,44 @@ internal sealed class BanknoteRecognitionService : IDisposable {
     // выполняем один проход DNN, запрашивая выход дизайна только у модели с таким выходом
     public BanknoteRecognitionResult RecognizeTensorWithDesign(ReadOnlySpan<float> input,
         CancellationToken cancellationToken = default) {
+        lock (gate) {
+            var (logits, designLogits) = Forward(input, includeDesign: true, cancellationToken);
+            return BuildResult(logits, Softmax(logits), designLogits);
+        }
+    }
+
+    // усредняем вероятности пар по четырем поворотам, дизайн берем у итоговой пары с исходного поворота
+    public BanknoteRecognitionResult RecognizeRotationsWithDesign(IReadOnlyList<float[]> inputs,
+        CancellationToken cancellationToken = default) {
+        ArgumentNullException.ThrowIfNull(inputs);
+        if (inputs.Count is not (1 or 4)) {
+            throw new ArgumentException("Ожидается исходный тензор или четыре тензора с разными ориентациями.", nameof(inputs));
+        }
+        if (inputs.Count == 1 || !Checkpoint.RotationEnsemble) {
+            return RecognizeTensorWithDesign(inputs[0], cancellationToken);
+        }
+
+        lock (gate) {
+            var (originalLogits, designLogits) = Forward(inputs[0], includeDesign: true, cancellationToken);
+            double[] averages = Softmax(originalLogits);
+            for (int i = 1; i < inputs.Count; i++) {
+                var (logits, _) = Forward(inputs[i], includeDesign: false, cancellationToken);
+                double[] probabilities = Softmax(logits);
+                for (int j = 0; j < averages.Length; j++) {
+                    averages[j] += probabilities[j];
+                }
+            }
+            for (int j = 0; j < averages.Length; j++) {
+                averages[j] /= inputs.Count;
+            }
+            // в оценках остаются исходные логиты, а итоговая пара определяется по средним вероятностям
+            return BuildResult(originalLogits, averages, designLogits);
+        }
+    }
+
+    // под блокировкой запускаем сеть и копируем проверенные выходы до освобождения Mat
+    private (float[] Logits, float[]? DesignLogits) Forward(ReadOnlySpan<float> input, bool includeDesign,
+        CancellationToken cancellationToken) {
         cancellationToken.ThrowIfCancellationRequested();
         if (input.Length != BanknotePhotoPreparation.TensorLength) {
             throw new ArgumentException("Тензор купюр должен иметь форму [1,3,224,224].", nameof(input));
@@ -80,23 +118,22 @@ internal sealed class BanknoteRecognitionService : IDisposable {
             }
         }
 
-        lock (gate) {
-            ObjectDisposedException.ThrowIf(disposed, this);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        const int size = BanknotePhotoPreparation.ImageSize;
+        int classCount = Checkpoint.Model.Classes.Count;
+        using Mat blob = Mat.FromPixelData([1, 3, size, size], MatType.CV_32FC1, input.ToArray());
+        network.SetInput(blob, "image");
+        if (includeDesign && Checkpoint.Model.DesignGroups is { Count: > 0 } groups) {
+            using Mat classes = new();
+            using Mat designs = new();
+            network.Forward(new[] { classes, designs }, new[] { "logits", "design_logits" });
             cancellationToken.ThrowIfCancellationRequested();
-            const int size = BanknotePhotoPreparation.ImageSize;
-            using Mat blob = Mat.FromPixelData([1, 3, size, size], MatType.CV_32FC1, input.ToArray());
-            network.SetInput(blob, "image");
-            if (Checkpoint.Model.DesignGroups is { Count: > 0 }) {
-                using Mat classes = new();
-                using Mat designs = new();
-                network.Forward(new[] { classes, designs }, new[] { "logits", "design_logits" });
-                cancellationToken.ThrowIfCancellationRequested();
-                return ReadResult(classes, designs);
-            }
-            using Mat output = network.Forward("logits");
-            cancellationToken.ThrowIfCancellationRequested();
-            return ReadResult(output);
+            return (ReadLogits(classes, classCount, "logits"), ReadLogits(designs, groups.Count * 2, "design_logits"));
         }
+        using Mat output = network.Forward("logits");
+        cancellationToken.ThrowIfCancellationRequested();
+        return (ReadLogits(output, classCount, "logits"), null);
     }
 
     // освобождаем сеть после окончания текущего обращения к DNN
@@ -124,26 +161,23 @@ internal sealed class BanknoteRecognitionService : IDisposable {
         return model;
     }
 
-    // выбираем пару по выходу классов и только затем читаем ее варианты дизайна
-    private BanknoteRecognitionResult ReadResult(Mat output, Mat? designOutput = null) {
+    // выбираем пару по готовым вероятностям и читаем только соответствующую группу дизайна
+    private BanknoteRecognitionResult BuildResult(float[] logits, double[] probabilities, float[]? designLogits) {
         var classes = Checkpoint.Model.Classes;
-        float[] logits = ReadLogits(output, classes.Count, "logits");
-        double[] probabilities = Softmax(logits);
         BanknoteClassScore[] scores = new BanknoteClassScore[classes.Count];
         for (int i = 0; i < scores.Length; i++) {
             scores[i] = new BanknoteClassScore(classes[i], logits[i], probabilities[i]);
         }
         BanknoteClass top = scores.MaxBy(score => score.Probability).Class;
-        BanknoteDesignScore[] designs = designOutput is not null && Checkpoint.Model.DesignGroups is { } groups
-            ? ReadDesignScores(designOutput, groups, top.Label)
+        BanknoteDesignScore[] designs = designLogits is not null && Checkpoint.Model.DesignGroups is { } groups
+            ? ReadDesignScores(designLogits, groups, top.Label)
             : [];
         return new BanknoteRecognitionResult(scores, top, designs);
     }
 
     // нормируем только два логита группы выбранной пары, не смешивая ее с другими группами
-    private static BanknoteDesignScore[] ReadDesignScores(Mat output, IReadOnlyList<BanknoteDesignGroup> groups,
+    private static BanknoteDesignScore[] ReadDesignScores(float[] logits, IReadOnlyList<BanknoteDesignGroup> groups,
         string pairLabel) {
-        float[] logits = ReadLogits(output, groups.Count * 2, "design_logits");
         for (int i = 0; i < groups.Count; i++) {
             BanknoteDesignGroup group = groups[i];
             if (group.PairLabel == pairLabel) {

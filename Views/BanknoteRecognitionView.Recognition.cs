@@ -41,6 +41,10 @@ internal sealed partial class BanknoteRecognitionView {
         Name = "BanknotePreliminarySearch", Content = "Предварительный поиск",
         VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly CheckBox rotationAveraging = new() {
+        Name = "BanknoteRotationAveraging", Content = "Усреднение по поворотам",
+        VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly Button recognize = new() {
         Name = "BanknoteRecognize", Content = "Распознать", IsEnabled = false, VerticalAlignment = VerticalAlignment.Center
     };
@@ -74,7 +78,8 @@ internal sealed partial class BanknoteRecognitionView {
     private CancellationTokenSource? recognitionRun;
     private bool automaticRecognitionPending;
     private bool? preliminarySearchPreference;
-    private bool updatingPreliminarySearch;
+    private bool? rotationAveragingPreference;
+    private bool updatingRecognitionOptions;
     private BanknoteDinoPaths? availableDino;
     private readonly TextBlock dinoSetupStatus = new() {
         Name = "BanknoteDinoSetupStatus", Text = "Для предварительного поиска подключите DINO в настройках.",
@@ -86,12 +91,19 @@ internal sealed partial class BanknoteRecognitionView {
 
     // подключаем оба режима и обновляем список весов при возвращении к экрану
     private void ConfigureRecognition() {
-        UpdatePreliminarySearch();
+        UpdateRecognitionOptions();
         recognize.Click += async (_, _) => await RecognizeAsync();
         autoRecognize.IsCheckedChanged += (_, _) => ChangeAutomaticRecognition();
         preliminarySearch.IsCheckedChanged += (_, _) => {
-            if (!updatingPreliminarySearch) {
+            if (!updatingRecognitionOptions) {
                 preliminarySearchPreference = preliminarySearch.IsChecked == true;
+                InvalidateRecognition();
+                RefreshAndStartPendingRecognition();
+            }
+        };
+        rotationAveraging.IsCheckedChanged += (_, _) => {
+            if (!updatingRecognitionOptions) {
+                rotationAveragingPreference = rotationAveraging.IsChecked == true;
                 InvalidateRecognition();
                 RefreshAndStartPendingRecognition();
             }
@@ -151,20 +163,24 @@ internal sealed partial class BanknoteRecognitionView {
         }
 
         selectedCheckpoint = next;
-        UpdatePreliminarySearch();
+        UpdateRecognitionOptions();
         InvalidateRecognition();
         return true;
     }
 
-    // без установленных файлов оставляем полный кадр и храним ручной выбор пользователя
-    private bool UpdatePreliminarySearch() {
-        bool enabled = !ownerClosed && selectedCheckpoint is not null && availableDino is not null;
-        bool search = enabled && (preliminarySearchPreference ?? selectedCheckpoint?.PreliminarySearchByDefault ?? false);
-        bool changed = preliminarySearch.IsChecked != search;
-        updatingPreliminarySearch = true;
+    // ручной выбор сохраняется, пока переключатель временно недоступен
+    private bool UpdateRecognitionOptions() {
+        bool canSearch = !ownerClosed && selectedCheckpoint is not null && availableDino is not null;
+        bool search = canSearch && (preliminarySearchPreference ?? selectedCheckpoint?.PreliminarySearchByDefault ?? false);
+        bool canAverage = search && selectedCheckpoint?.RotationEnsemble == true;
+        bool average = canAverage && (rotationAveragingPreference ?? true);
+        bool changed = preliminarySearch.IsChecked != search || rotationAveraging.IsChecked != average;
+        updatingRecognitionOptions = true;
         preliminarySearch.IsChecked = search;
-        updatingPreliminarySearch = false;
-        preliminarySearch.IsEnabled = enabled;
+        rotationAveraging.IsChecked = average;
+        updatingRecognitionOptions = false;
+        preliminarySearch.IsEnabled = canSearch;
+        rotationAveraging.IsEnabled = canAverage;
         dinoSetupStatus.IsVisible = !ownerClosed && selectedCheckpoint is not null && availableDino is null;
         return changed;
     }
@@ -244,7 +260,7 @@ internal sealed partial class BanknoteRecognitionView {
             refreshingCheckpoints = false;
         }
         if (!UpdateSelectedCheckpoint() &&
-            (UpdatePreliminarySearch() || (preliminarySearch.IsChecked == true && previousDino != availableDino))) {
+            (UpdateRecognitionOptions() || (preliminarySearch.IsChecked == true && previousDino != availableDino))) {
             InvalidateRecognition();
         }
         modelSelector.IsEnabled = models.Length > 0;
@@ -291,6 +307,7 @@ internal sealed partial class BanknoteRecognitionView {
     // ручной и автоматический режимы фиксируют фото, чекпоинт и способ подготовки
     private async Task CalculateRecognitionAsync(byte[] input, BanknoteCheckpointInfo selected, string directory) {
         BanknoteDinoPaths? detector = preliminarySearch.IsChecked == true ? availableDino : null;
+        bool averageRotations = rotationAveraging.IsChecked == true;
         using CancellationTokenSource run = new();
         recognitionRun = run;
         automaticRecognitionPending = false;
@@ -300,7 +317,7 @@ internal sealed partial class BanknoteRecognitionView {
         recognitionStatus.IsVisible = true;
         try {
             var (checkpoint, result, box) = await Task.Run(
-                () => RunRecognition(input, directory, selected, detector, run.Token), run.Token);
+                () => RunRecognition(input, directory, selected, detector, averageRotations, run.Token), run.Token);
             if (IsCurrent()) {
                 photoOutline.ShowBox(box, photoPreview.Source as Avalonia.Media.Imaging.Bitmap);
                 ShowRecognition(checkpoint, result);
@@ -324,13 +341,22 @@ internal sealed partial class BanknoteRecognitionView {
 
         // сравниваем данные на входе и при публикации, включая возврат к прежнему выбору
         bool IsCurrent() => !ownerClosed && !run.IsCancellationRequested && ReferenceEquals(input, photoBytes) &&
-            Equals(selectedCheckpoint, selected) && detector == (preliminarySearch.IsChecked == true ? availableDino : null);
+            Equals(selectedCheckpoint, selected) && detector == (preliminarySearch.IsChecked == true ? availableDino : null) &&
+            averageRotations == (rotationAveraging.IsChecked == true);
     }
 
     // подготовка снимка и ResNet занимают один фоновый слот
     private static (BanknoteCheckpointInfo Checkpoint, BanknoteRecognitionResult Result, BanknoteBox? Box) RunRecognition(
-        byte[] photo, string directory, BanknoteCheckpointInfo selected, BanknoteDinoPaths? detector, CancellationToken token) {
+        byte[] photo, string directory, BanknoteCheckpointInfo selected, BanknoteDinoPaths? detector, bool averageRotations,
+        CancellationToken token) {
         token.ThrowIfCancellationRequested();
+        if (averageRotations && detector is not null && selected.RotationEnsemble) {
+            var (inputs, cropBox) = BanknotePhotoPreparation.PrepareRotationsWithSearch(photo, detector, token);
+            token.ThrowIfCancellationRequested();
+            using BanknoteRecognitionService rotationService = new(directory, selected);
+            return (rotationService.Checkpoint, rotationService.RecognizeRotationsWithDesign(inputs, token), cropBox);
+        }
+
         var (tensor, box) = detector is not null
             ? BanknotePhotoPreparation.PrepareWithSearch(photo, detector, token)
             : (BanknotePhotoPreparation.Prepare(photo, token), null);

@@ -250,7 +250,7 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         return result;
     }
 
-    // показываем локальное фото и его имя под заголовком с обеими командами распознавания
+    // показываем локальное фото под командами распознавания
     private Border CreatePhotoCard() {
         TextBlock title = new() {
             Text = "Изображение", FontSize = 18, FontWeight = FontWeight.SemiBold,
@@ -258,7 +258,7 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         };
         WrapPanel actions = new() {
             HorizontalAlignment = HorizontalAlignment.Right, ItemSpacing = 8, LineSpacing = 4,
-            Children = { preliminarySearch, autoRecognize, recognize }
+            Children = { autoRecognize, recognize, CreateRecognitionSettingsButton() }
         };
         Grid header = new() {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8,
@@ -281,6 +281,40 @@ internal sealed partial class BanknoteRecognitionView : UserControl {
         Grid.SetRow(feedback, 2);
         return CreateCard(photo);
     }
+
+    private Button CreateRecognitionSettingsButton() {
+        Button button = new() {
+            Name = "BanknoteRecognitionSettings", Content = "⚙", VerticalAlignment = VerticalAlignment.Center,
+            Flyout = new Flyout {
+                Placement = PlacementMode.BottomEdgeAlignedRight,
+                Content = new ScrollViewer {
+                    MaxHeight = 400,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = new StackPanel {
+                        Width = 300, Spacing = 8,
+                        Children = {
+                            CreateRecognitionOption(preliminarySearch,
+                                "Grounding DINO выделяет купюру на фото. Если область найдена, модель получает обрезку с запасом 7 % с каждой стороны."),
+                            CreateRecognitionOption(rotationAveraging,
+                                "Улучшение 3 усредняет оценки валюты и номинала по четырём поворотам найденной купюры. Дизайн определяется по исходной обрезке. Для полного фото используется один проход.")
+                        }
+                    }
+                }
+            }
+        };
+        ToolTip.SetTip(button, "Настройки распознавания");
+        AutomationProperties.SetName(button, "Настройки распознавания");
+        return button;
+    }
+
+    private static Border CreateRecognitionOption(CheckBox option, string description) => CreateCard(new StackPanel {
+        Spacing = 4,
+        Children = {
+            option,
+            new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap }
+        }
+    });
 
     // используем рамку карточек приложения и оставляем цвета текста теме окна
     private static Border CreateCard(Control content) => new() {

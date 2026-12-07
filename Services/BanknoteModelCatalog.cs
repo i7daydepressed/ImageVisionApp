@@ -16,7 +16,7 @@ internal sealed record BanknoteModelInfo(string DisplayName, string Purpose, IRe
 internal sealed record BanknoteCheckpointInfo(
     string Id, BanknoteModelInfo Model, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
     string RelativePath, int ByteLength, string Sha256, string ValidationMetric, double ValidationValue, int? DesignEpoch = null,
-    bool PreliminarySearchByDefault = false, Uri? DownloadUri = null) {
+    bool PreliminarySearchByDefault = false, Uri? DownloadUri = null, bool RotationEnsemble = false) {
     public string ModelName => BanknoteModelCatalog.Architecture;
 }
 
@@ -37,7 +37,8 @@ internal static class BanknoteModelCatalog {
     private sealed record CatalogEntry(
         string Id, string Profile, string DisplayName, string Stage, int Epoch, DateTimeOffset ExportedAt,
         string Path, int ByteLength, string Sha256, string ValidationMetric, double ValidationValue,
-        int? DesignEpoch = null, bool PreliminarySearchByDefault = false, string? DownloadUrl = null);
+        int? DesignEpoch = null, bool PreliminarySearchByDefault = false, string? DownloadUrl = null,
+        bool RotationEnsemble = false);
 
     // порядок совпадает с индексами выходов ONNX, первые две и десять меток составляют меньшие наборы
     private static readonly BanknoteClass[] Classes = [
@@ -184,7 +185,8 @@ internal static class BanknoteModelCatalog {
             checkpoints.Add(new BanknoteCheckpointInfo(
                 entry.Id, model, entry.DisplayName, entry.Stage, entry.Epoch, entry.ExportedAt, entry.Path,
                 entry.ByteLength, entry.Sha256.ToLowerInvariant(), entry.ValidationMetric, entry.ValidationValue,
-                entry.DesignEpoch, entry.PreliminarySearchByDefault, downloadUri));
+                entry.DesignEpoch, entry.PreliminarySearchByDefault, downloadUri,
+                entry.RotationEnsemble && model == FullWithDesignDino));
         }
 
         return checkpoints;
