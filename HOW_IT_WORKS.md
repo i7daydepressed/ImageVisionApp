@@ -28,7 +28,7 @@ git clone https://github.com/i7daydepressed/ImageVisionApp.git
 cd ImageVisionApp
 ```
 
-Чтобы собрать версию 0.6.1 из Git, после перехода в папку проекта выполните `git switch --detach v0.6.1`. Для сборки из архива распакуйте Source code (zip) со страницы выпуска и выполните команды ниже. В исходники и готовую `.app` входят три ResNet-18, YuNet и SFace. Grounding DINO устанавливается отдельно по желанию. Для запуска приложения из готового ZIP на Mac с Apple Silicon нужен .NET Runtime 10. У приложения подпись ad-hoc. Gatekeeper может отклонить скачанную копию. [Готовый ZIP для macOS arm64](https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.1/ImageVisionApp-v0.6.1-macos-arm64.zip) · [Выпуск v0.6.1](https://github.com/i7daydepressed/ImageVisionApp/releases/tag/v0.6.1)
+Чтобы собрать версию 0.6.11 из Git, после перехода в папку проекта выполните `git switch --detach v0.6.11`. Для сборки из архива распакуйте Source code (zip) со страницы выпуска и выполните команды ниже. В исходники и готовую `.app` входят три ResNet-18, YuNet и SFace. Grounding DINO устанавливается отдельно по желанию. Для запуска приложения из готового ZIP на Mac с Apple Silicon нужен .NET Runtime 10. У приложения подпись ad-hoc. Gatekeeper может отклонить скачанную копию. [Готовый ZIP для macOS arm64](https://github.com/i7daydepressed/ImageVisionApp/releases/download/v0.6.11/ImageVisionApp-v0.6.11-macos-arm64.zip) · [Выпуск v0.6.11](https://github.com/i7daydepressed/ImageVisionApp/releases/tag/v0.6.11)
 
 ```bash
 make build
